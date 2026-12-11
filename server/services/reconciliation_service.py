@@ -584,6 +584,7 @@ async def recalculate_unpaid_payroll_for_employee_months(
                 base_salary=metrics["base_salary"],
                 absent_days=metrics["absent_days"],
                 absent_rate=existing_payroll.absent_rate or Decimal("0.00"),
+                unpaid_leave_days=metrics.get("approved_unpaid_leave_days", 0),
                 late_entries=metrics["applicable_late_entries"],
                 late_rate=existing_payroll.late_rate or Decimal("0.00"),
                 payable_ot_hours=metrics["payable_ot_hours"],

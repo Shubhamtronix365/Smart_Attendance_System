@@ -111,8 +111,11 @@ async def test_payroll_calculator_fetches_unpaid_leave_as_deductible_absent(db_s
     assert preview["present_days"] == 20.0
     assert preview["approved_unpaid_leave_days"] == 5
     assert preview["approved_paid_leave_days"] == 0
-    assert preview["absent_days"] == 5
-    assert preview["formula_sheet"]["leaves_absent"] == 5
+    assert preview["absent_days"] == 0
+    assert preview["formula_sheet"]["leaves_absent"] == 0
+    assert preview["formula_sheet"]["on_leave_days"] == 5
+    assert preview["unpaid_leave_deduction"] == 5000.0
+    assert preview["absence_deduction"] == 0.0
     assert preview["formula_sheet"]["actual_working_days"] == 20.0
     assert preview["final_salary"] == Decimal("20000.00")
 
@@ -178,9 +181,12 @@ async def test_payroll_calculator_distinguishes_paid_vs_unpaid_leave_and_absent(
             assert data["approved_paid_leave_days"] == 3
             assert data["approved_unpaid_leave_days"] == 2
             assert data["uncovered_absent_days"] == 2.0
-            assert data["absent_days"] == 4  # 2 uncovered absent + 2 unpaid leave
-            assert data["formula_sheet"]["leaves_absent"] == 4
-            assert data["formula_sheet"]["actual_working_days"] == 21.0  # 25 - 4
+            assert data["absent_days"] == 2
+            assert data["formula_sheet"]["leaves_absent"] == 2
+            assert data["formula_sheet"]["on_leave_days"] == 2
+            assert data["absence_deduction"] == 2000.0
+            assert data["unpaid_leave_deduction"] == 2000.0
+            assert data["formula_sheet"]["actual_working_days"] == 21.0  # 25 - 2 - 2
             assert float(data["final_salary"]) == 21000.0
     finally:
         app.dependency_overrides.clear()

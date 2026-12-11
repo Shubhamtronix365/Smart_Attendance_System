@@ -47,6 +47,7 @@ class ManualPayrollSaveRequest(BaseModel):
     working_days: Optional[int] = None
     present_days: Optional[int] = None
     absent_days: Optional[int] = None
+    unpaid_leave_days: Optional[int] = None
     payable_ot_hours: Optional[Decimal] = None
     salary_per_day: Optional[Decimal] = None
     salary_per_hour: Optional[Decimal] = None
@@ -91,6 +92,7 @@ class PayrollCalculatePreviewRequest(BaseModel):
     working_days: Optional[int] = None
     present_days: Optional[int] = None
     absent_days: Optional[int] = None
+    unpaid_leave_days: Optional[int] = None
     payable_ot_hours: Optional[Decimal] = None
     salary_per_day: Optional[Decimal] = None
     salary_per_hour: Optional[Decimal] = None

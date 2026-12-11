@@ -358,6 +358,7 @@ async def save_manual_payroll(
             working_days=payload.working_days,
             present_days=payload.present_days,
             absent_days=payload.absent_days,
+            unpaid_leave_days=payload.unpaid_leave_days,
             payable_ot_hours=payload.payable_ot_hours,
             salary_per_day=payload.salary_per_day,
             salary_per_hour=payload.salary_per_hour,

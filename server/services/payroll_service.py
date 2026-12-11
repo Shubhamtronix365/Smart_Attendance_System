@@ -193,7 +193,7 @@ async def get_employee_monthly_metrics(
     late_amend_res = await db.execute(late_amend_stmt)
     exempted_attendance_ids = set(r[0] for r in late_amend_res.all())
 
-    # Reconciled Present, Half-Day, Approved Paid/Unpaid Leave, and Absent counts (no double counting)
+    # Reconciled Present, Half-Day, Approved Paid/Unpaid Leave, and Absent counts (strictly separated)
     present_days_count = rec["present_days_full"]
     half_days_count = rec["half_day_days"]
     leave_days_count = rec["approved_leave_days"]
@@ -201,11 +201,13 @@ async def get_employee_monthly_metrics(
     approved_unpaid_leave_days = rec["approved_unpaid_leave_days"]
     effective_present = Decimal(str(rec["present_days"]))
     uncovered_absent_days = Decimal(str(rec["absent_days"]))
-    # For payroll, deductible days = uncovered absent working days + approved UNPAID leave days
-    absent_days = uncovered_absent_days + Decimal(str(approved_unpaid_leave_days))
+    absent_days = uncovered_absent_days
 
-    # Actual Working Days [(WD) = (T - WO - H - A)]
-    actual_working_days = max(Decimal("0.00"), Decimal(str(expected_working_days)) - absent_days)
+    # Actual Working Days [(WD) = (T - WO - H - A - OL)]
+    actual_working_days = max(
+        Decimal("0.00"),
+        Decimal(str(expected_working_days)) - absent_days - Decimal(str(approved_unpaid_leave_days)),
+    )
 
     # Late Entry records (LE), Approved Amendments (ALE), Final Late Entry [(L) = (LE - ALE)]
     raw_late_records = [r for r in standard_records if r.status == AttendanceStatus.LATE]
@@ -303,6 +305,7 @@ async def get_employee_monthly_metrics(
         "approved_leave_days": leave_days_count,
         "approved_paid_leave_days": approved_paid_leave_days,
         "approved_unpaid_leave_days": approved_unpaid_leave_days,
+        "unpaid_leave_days": approved_unpaid_leave_days,
         "pending_leave_days": rec["pending_leave_days"],
         "rejected_leave_days": rec["rejected_leave_days"],
         "sundays_and_holidays": rec["sundays_and_holidays"],
@@ -341,6 +344,7 @@ def compute_authoritative_payroll(
     base_salary: Decimal,
     absent_days: int,
     absent_rate: Optional[Decimal] = None,
+    unpaid_leave_days: int = 0,
     late_entries: Optional[int] = None,
     late_rate: Decimal = Decimal("0.00"),
     payable_ot_hours: int = 0,
@@ -415,11 +419,16 @@ def compute_authoritative_payroll(
     actual_outstanding = advance_balance_outstanding if advance_balance_outstanding is not None else (outstanding_advance or Decimal("0.00"))
     actual_mode = advance_recovery_mode if advance_recovery_mode is not None else (advance_recovery_choice or "none")
 
-    # Actual Working Days [(WD) = (T - WO - H - A)]
-    WD = actual_working_days if actual_working_days is not None else max(Decimal("0.00"), Decimal(str(EWD)) - Decimal(str(absent_days)))
+    # Actual Working Days [(WD) = (T - WO - H - A - OL)]
+    WD = actual_working_days if actual_working_days is not None else max(
+        Decimal("0.00"),
+        Decimal(str(EWD)) - Decimal(str(absent_days)) - Decimal(str(unpaid_leave_days)),
+    )
 
-    # 1. Absent deduction
-    absent_deduction = round(Decimal(str(absent_days)) * effective_absent_rate, 2)
+    # 1. Absent deduction & Unpaid Leave deduction (separately identified)
+    absence_deduction = round(Decimal(str(absent_days)) * effective_absent_rate, 2)
+    unpaid_leave_deduction = round(Decimal(str(unpaid_leave_days)) * effective_absent_rate, 2)
+    absent_deduction = round(absence_deduction + unpaid_leave_deduction, 2)
     salary_after_absence = base_salary - absent_deduction
 
     # Payout For Working Days [(PWD) = (WD * SPD)]
@@ -490,6 +499,10 @@ def compute_authoritative_payroll(
         "salary_per_day": float(SPD),
         "salary_per_hour": float(SPH),
         "leaves_absent": int(absent_days),
+        "absent_days": int(absent_days),
+        "on_leave_days": int(unpaid_leave_days),
+        "absence_deduction": float(absence_deduction),
+        "unpaid_leave_deduction": float(unpaid_leave_deduction),
         "actual_working_days": float(WD),
         "extra_working_hours": float(payable_ot_hours),
         "late_entry": int(raw_late_entries if raw_late_entries is not None else actual_late_entries),
@@ -507,7 +520,10 @@ def compute_authoritative_payroll(
         "basic_salary": base_salary,
         "salary": base_salary,
         "absent_days": absent_days,
+        "unpaid_leave_days": unpaid_leave_days,
         "absent_rate": absent_rate,
+        "absence_deduction": float(absence_deduction),
+        "unpaid_leave_deduction": float(unpaid_leave_deduction),
         "absent_deduction": float(absent_deduction),
         "total_absent_deduction": absent_deduction,
         "salary_after_absence": float(salary_after_absence),
@@ -597,6 +613,7 @@ async def preview_individual_payroll(
         base_salary=metrics["base_salary"],
         absent_days=metrics["absent_days"],
         absent_rate=Decimal(str(eff_absent_rate or 0)),
+        unpaid_leave_days=metrics.get("approved_unpaid_leave_days", 0),
         late_entries=metrics["applicable_late_entries"],
         late_rate=Decimal(str(eff_late_rate or 0)),
         payable_ot_hours=metrics["payable_ot_hours"],
@@ -659,6 +676,7 @@ async def save_finalized_payroll(
     working_days: Optional[int] = None,
     present_days: Optional[int] = None,
     absent_days: Optional[int] = None,
+    unpaid_leave_days: Optional[int] = None,
     payable_ot_hours: Optional[Decimal] = None,
     salary_per_day: Optional[Decimal] = None,
     salary_per_hour: Optional[Decimal] = None,
@@ -697,6 +715,7 @@ async def save_finalized_payroll(
         base_salary=metrics["base_salary"],
         absent_days=absent_days if absent_days is not None else metrics["absent_days"],
         absent_rate=absent_rate,
+        unpaid_leave_days=unpaid_leave_days if unpaid_leave_days is not None else metrics.get("approved_unpaid_leave_days", 0),
         late_entries=metrics["applicable_late_entries"],
         late_rate=late_rate,
         payable_ot_hours=int(round(payable_ot_hours)) if payable_ot_hours is not None else metrics["payable_ot_hours"],

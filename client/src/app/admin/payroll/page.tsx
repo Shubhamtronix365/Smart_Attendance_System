@@ -236,8 +236,9 @@ function ManualPayrollModal({
   const [expectedWorkingDays, setExpectedWorkingDays] = useState<number>(26); // 5. EWD
   const [salaryPerDay, setSalaryPerDay] = useState<number>(0); // 6. SPD
   const [salaryPerHour, setSalaryPerHour] = useState<number>(0); // 7. SPH
-  const [leavesAbsent, setLeavesAbsent] = useState<number>(0); // 8. A
-  const [actualWorkingDays, setActualWorkingDays] = useState<number>(26); // 9. WD
+  const [leavesAbsent, setLeavesAbsent] = useState<number>(0); // 8. A (Uncovered Absent Days)
+  const [onLeaveDays, setOnLeaveDays] = useState<number>(0); // 9. OL (Approved Unpaid Leave Days)
+  const [actualWorkingDays, setActualWorkingDays] = useState<number>(26); // 10. WD
   const [extraWorkingHours, setExtraWorkingHours] = useState<number>(0); // 10. EWH
   const [lateEntry, setLateEntry] = useState<number>(0); // 11. LE
   const [amendmentsLateEntry, setAmendmentsLateEntry] = useState<number>(0); // 12. ALE
@@ -286,6 +287,7 @@ function ManualPayrollModal({
       spd: number;
       sph: number;
       a: number;
+      ol: number;
       wd: number;
       ewh: number;
       le: number;
@@ -313,8 +315,8 @@ function ManualPayrollModal({
     // SPH = SPD / 8
     const calcSph = overrides.salaryPerHour ? base.sph : (calcSpd > 0 ? Math.round((calcSpd / 8) * 100) / 100 : 0);
 
-    // WD = EWD - A
-    const calcWd = overrides.actualWorkingDays ? base.wd : Math.max(0, calcEwd - base.a);
+    // WD = EWD - A - OL
+    const calcWd = overrides.actualWorkingDays ? base.wd : Math.max(0, calcEwd - base.a - base.ol);
 
     // L = max(0, LE - ALE)
     const calcL = overrides.finalLateEntry ? base.l : Math.max(0, base.le - base.ale);
@@ -377,10 +379,12 @@ function ManualPayrollModal({
       const spd = Number(sheet.salary_per_day ?? (ewd > 0 ? Math.round((s / ewd) * 100) / 100 : 0));
       // 7. Salary Per Hour (SPH = SPD / 8)
       const sph = Number(sheet.salary_per_hour ?? (spd > 0 ? Math.round((spd / 8) * 100) / 100 : 0));
-      // 8. Leaves / Absent (A)
-      const a = Number(sheet.leaves_absent ?? data.absent_days ?? 0);
-      // 9. Actual Working Days (WD = T - WO - H - A)
-      const wd = Number(sheet.actual_working_days ?? Math.max(0, ewd - a));
+      // 8. Absent Days (A) — strictly uncovered absent working days
+      const a = Number(sheet.absent_days ?? sheet.leaves_absent ?? data.uncovered_absent_days ?? data.absent_days ?? 0);
+      // 9. On Leave Days (OL) — approved unpaid leave working days
+      const ol = Number(sheet.on_leave_days ?? data.approved_unpaid_leave_days ?? data.unpaid_leave_days ?? 0);
+      // 10. Actual Working Days (WD = T - WO - H - A - OL)
+      const wd = Number(sheet.actual_working_days ?? Math.max(0, ewd - a - ol));
       // 10. Extra Working Hours (EWH)
       const ewh = Number(sheet.extra_working_hours ?? data.payable_ot_hours ?? 0);
       // 11. Late Entry (LE)
@@ -429,6 +433,7 @@ function ManualPayrollModal({
       setSalaryPerDay(spd);
       setSalaryPerHour(sph);
       setLeavesAbsent(a);
+      setOnLeaveDays(ol);
       setActualWorkingDays(wd);
       setExtraWorkingHours(ewh);
       setLateEntry(le);
@@ -493,6 +498,7 @@ function ManualPayrollModal({
     let nextSPD = salaryPerDay;
     let nextSPH = salaryPerHour;
     let nextA = leavesAbsent;
+    let nextOL = onLeaveDays;
     let nextWD = actualWorkingDays;
     let nextEWH = extraWorkingHours;
     let nextLE = lateEntry;
@@ -542,6 +548,10 @@ function ManualPayrollModal({
       case "leavesAbsent":
         nextA = val;
         setLeavesAbsent(val);
+        break;
+      case "onLeaveDays":
+        nextOL = val;
+        setOnLeaveDays(val);
         break;
       case "actualWorkingDays":
         nextWD = val;
@@ -608,6 +618,7 @@ function ManualPayrollModal({
       spd: nextSPD,
       sph: nextSPH,
       a: nextA,
+      ol: nextOL,
       wd: nextWD,
       ewh: nextEWH,
       le: nextLE,
@@ -652,6 +663,7 @@ function ManualPayrollModal({
       spd: salaryPerDay,
       sph: salaryPerHour,
       a: leavesAbsent,
+      ol: onLeaveDays,
       wd: actualWorkingDays,
       ewh: extraWorkingHours,
       le: lateEntry,
@@ -696,6 +708,7 @@ function ManualPayrollModal({
         working_days: expectedWorkingDays,
         present_days: Math.round(actualWorkingDays),
         absent_days: leavesAbsent,
+        unpaid_leave_days: onLeaveDays,
         payable_ot_hours: extraWorkingHours,
         late_entries: finalLateEntry,
         absent_rate: salaryPerDay,
@@ -833,36 +846,48 @@ function ManualPayrollModal({
     {
       id: "leavesAbsent",
       num: 8,
-      label: "Leaves / Absent (Fetch from Attendance Machine) (A)",
+      label: "Absent Days (Uncovered) (A)",
       symbol: "A",
-      source: "Attendance & Leave",
+      source: "Attendance Logs",
       sourceColor: "text-red-400 bg-red-500/10 border-red-500/20",
       value: leavesAbsent,
       prefix: "",
       suffix: "days",
-      formulaText: previewData
-        ? `Present: ${previewData.present_days ?? 0}d · Absent: ${previewData.uncovered_absent_days ?? 0}d · Unpaid Leave: ${previewData.approved_unpaid_leave_days ?? 0}d · Paid Leave: ${previewData.approved_paid_leave_days ?? 0}d`
-        : "Recorded absent & unpaid leave days from attendance logs",
+      formulaText: `Absence deduction: ₹${Math.round(leavesAbsent * salaryPerDay * 100 / 100).toLocaleString("en-IN")} (${leavesAbsent}d × ₹${salaryPerDay.toLocaleString("en-IN")})`,
+      isCalculated: false,
+      step: 1,
+    },
+    {
+      id: "onLeaveDays",
+      num: 9,
+      label: "On Leave Days (Approved Unpaid) (OL)",
+      symbol: "OL",
+      source: "Leave Management",
+      sourceColor: "text-violet-400 bg-violet-500/10 border-violet-500/20",
+      value: onLeaveDays,
+      prefix: "",
+      suffix: "days",
+      formulaText: `Unpaid leave deduction: ₹${Math.round(onLeaveDays * salaryPerDay * 100 / 100).toLocaleString("en-IN")} (${onLeaveDays}d × ₹${salaryPerDay.toLocaleString("en-IN")}) · Paid Leave: ${previewData?.approved_paid_leave_days ?? 0}d`,
       isCalculated: false,
       step: 1,
     },
     {
       id: "actualWorkingDays",
-      num: 9,
-      label: "Actual Working Days [(WD) = (T - WO - H - A)]",
+      num: 10,
+      label: "Actual Payable Days [(WD) = (EWD - A - OL)]",
       symbol: "WD",
-      source: "Formula: EWD - A",
+      source: "Formula: EWD - A - OL",
       sourceColor: "text-emerald-400 bg-emerald-500/10 border-emerald-500/20",
       value: actualWorkingDays,
       prefix: "",
       suffix: "days",
-      formulaText: `${expectedWorkingDays} − ${leavesAbsent} = ${actualWorkingDays} days`,
+      formulaText: `${expectedWorkingDays} − ${leavesAbsent} − ${onLeaveDays} = ${actualWorkingDays} days (Present: ${previewData?.present_days ?? 0}d)`,
       isCalculated: true,
       step: 1,
     },
     {
       id: "extraWorkingHours",
-      num: 10,
+      num: 11,
       label: "Extra Working Hours (Fetch from Attendance System) (EWH)",
       symbol: "EWH",
       source: "Attendance System",
@@ -876,7 +901,7 @@ function ManualPayrollModal({
     },
     {
       id: "lateEntry",
-      num: 11,
+      num: 12,
       label: "Late Entry (LE)",
       symbol: "LE",
       source: "Attendance Machine",
@@ -890,7 +915,7 @@ function ManualPayrollModal({
     },
     {
       id: "amendmentsLateEntry",
-      num: 12,
+      num: 13,
       label: "Amendments for Late Entry (ALE)",
       symbol: "ALE",
       source: "Approved Disputes",
@@ -904,7 +929,7 @@ function ManualPayrollModal({
     },
     {
       id: "finalLateEntry",
-      num: 13,
+      num: 14,
       label: "Final Late Entry [(L) = (LE - ALE)]",
       symbol: "L",
       source: "Formula: LE - ALE",
@@ -918,7 +943,7 @@ function ManualPayrollModal({
     },
     {
       id: "payoutWorkingDays",
-      num: 14,
+      num: 15,
       label: "Payout For Working Days [(PWD) = (WD * SPD)]",
       symbol: "PWD",
       source: "Formula: WD × SPD",
@@ -932,7 +957,7 @@ function ManualPayrollModal({
     },
     {
       id: "payoutExtraHours",
-      num: 15,
+      num: 16,
       label: "Payout For Extra Working Hours [(PEWH) = (EWH * SPH)]",
       symbol: "PEWH",
       source: "Formula: EWH × SPH",
@@ -946,7 +971,7 @@ function ManualPayrollModal({
     },
     {
       id: "penaltyDebt",
-      num: 16,
+      num: 17,
       label: "Penalty / Debt (D) [Late + Advance + Deductions]",
       symbol: "D",
       source: "Formula: (L × Rate) + Adv + Other",
@@ -960,7 +985,7 @@ function ManualPayrollModal({
     },
     {
       id: "bonusCreditReward",
-      num: 17,
+      num: 18,
       label: "Bonus / Credit / Reward (C) [Bonus + Claims]",
       symbol: "C",
       source: "Formula: Bonus + Claims",
@@ -974,7 +999,7 @@ function ManualPayrollModal({
     },
     {
       id: "finalSalary",
-      num: 18,
+      num: 19,
       label: "Final Salary [(FS) = (PWD + PEWH - D + C)]",
       symbol: "FS",
       source: "Master Payout Formula",
@@ -1109,13 +1134,43 @@ function ManualPayrollModal({
             </div>
           </div>
 
-          {/* Master 18-Row Formula Spreadsheet Table */}
+          {/* 5-Category Attendance & Leave Reconciliation Summary */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div className="p-3 rounded-xl bg-white/[0.03] border border-white/10">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-white/40">Scheduled Working</p>
+              <p className="text-lg font-bold text-white font-mono mt-0.5">{expectedWorkingDays}d</p>
+            </div>
+            <div className="p-3 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/20">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/80">Present Days</p>
+              <p className="text-lg font-bold text-emerald-400 font-mono mt-0.5">{previewData?.present_days ?? 0}d</p>
+            </div>
+            <div className="p-3 rounded-xl bg-violet-500/[0.06] border border-violet-500/20">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-violet-300/80">On Leave Days</p>
+              <p className="text-lg font-bold text-violet-400 font-mono mt-0.5">{onLeaveDays}d</p>
+              <p className="text-[10px] text-violet-300/60 mt-0.5">
+                Ded: −₹{Math.round(onLeaveDays * salaryPerDay).toLocaleString("en-IN")}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-red-500/[0.06] border border-red-500/20">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-red-300/80">Absent Days</p>
+              <p className="text-lg font-bold text-red-400 font-mono mt-0.5">{leavesAbsent}d</p>
+              <p className="text-[10px] text-red-300/60 mt-0.5">
+                Ded: −₹{Math.round(leavesAbsent * salaryPerDay).toLocaleString("en-IN")}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl bg-cyan-500/[0.06] border border-cyan-500/20 col-span-2 sm:col-span-1">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300/80">Actual Payable Days</p>
+              <p className="text-lg font-bold text-cyan-400 font-mono mt-0.5">{actualWorkingDays}d</p>
+            </div>
+          </div>
+
+          {/* Master 19-Row Formula Spreadsheet Table */}
           <div className="rounded-2xl border border-white/10 overflow-hidden bg-white/[0.02]">
             <div className="px-4 py-2.5 bg-white/[0.03] border-b border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <FileText size={15} className="text-cyan-400" />
                 <span className="text-xs font-bold text-white uppercase tracking-wider">
-                  Authoritative Formula Sheet Breakdown (Rows 1 — 18)
+                  Authoritative Formula Sheet Breakdown (Rows 1 — 19)
                 </span>
               </div>
               <span className="text-[11px] text-white/40">
