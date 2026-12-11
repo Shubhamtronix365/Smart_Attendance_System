@@ -193,12 +193,16 @@ async def get_employee_monthly_metrics(
     late_amend_res = await db.execute(late_amend_stmt)
     exempted_attendance_ids = set(r[0] for r in late_amend_res.all())
 
-    # Reconciled Present, Half-Day, Approved Leave, and Absent counts (no double counting)
+    # Reconciled Present, Half-Day, Approved Paid/Unpaid Leave, and Absent counts (no double counting)
     present_days_count = rec["present_days_full"]
     half_days_count = rec["half_day_days"]
     leave_days_count = rec["approved_leave_days"]
+    approved_paid_leave_days = rec["approved_paid_leave_days"]
+    approved_unpaid_leave_days = rec["approved_unpaid_leave_days"]
     effective_present = Decimal(str(rec["present_days"]))
-    absent_days = Decimal(str(rec["absent_days"]))
+    uncovered_absent_days = Decimal(str(rec["absent_days"]))
+    # For payroll, deductible days = uncovered absent working days + approved UNPAID leave days
+    absent_days = uncovered_absent_days + Decimal(str(approved_unpaid_leave_days))
 
     # Actual Working Days [(WD) = (T - WO - H - A)]
     actual_working_days = max(Decimal("0.00"), Decimal(str(expected_working_days)) - absent_days)
@@ -290,12 +294,15 @@ async def get_employee_monthly_metrics(
         "daily_working_hours": 8,
         "leaves_absent": int(round(absent_days)),
         "absent_days": int(round(absent_days)) if absent_days == int(absent_days) else float(absent_days),
+        "uncovered_absent_days": float(uncovered_absent_days),
         "actual_working_days": float(actual_working_days),
         "present_days": float(effective_present),
         "present_days_full": present_days_count,
         "half_days_count": half_days_count,
         "leave_days": leave_days_count,
         "approved_leave_days": leave_days_count,
+        "approved_paid_leave_days": approved_paid_leave_days,
+        "approved_unpaid_leave_days": approved_unpaid_leave_days,
         "pending_leave_days": rec["pending_leave_days"],
         "rejected_leave_days": rec["rejected_leave_days"],
         "sundays_and_holidays": rec["sundays_and_holidays"],

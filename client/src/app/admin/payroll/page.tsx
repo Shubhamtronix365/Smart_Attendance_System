@@ -835,12 +835,14 @@ function ManualPayrollModal({
       num: 8,
       label: "Leaves / Absent (Fetch from Attendance Machine) (A)",
       symbol: "A",
-      source: "Attendance Hardware",
+      source: "Attendance & Leave",
       sourceColor: "text-red-400 bg-red-500/10 border-red-500/20",
       value: leavesAbsent,
       prefix: "",
       suffix: "days",
-      formulaText: "Recorded absent days from hardware & logs",
+      formulaText: previewData
+        ? `Present: ${previewData.present_days ?? 0}d · Absent: ${previewData.uncovered_absent_days ?? 0}d · Unpaid Leave: ${previewData.approved_unpaid_leave_days ?? 0}d · Paid Leave: ${previewData.approved_paid_leave_days ?? 0}d`
+        : "Recorded absent & unpaid leave days from attendance logs",
       isCalculated: false,
       step: 1,
     },

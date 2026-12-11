@@ -169,6 +169,8 @@ async def reconcile_employee_period(
             "half_day_days": 0,
             "absent_days": 0.0,
             "approved_leave_days": 0,
+            "approved_paid_leave_days": 0,
+            "approved_unpaid_leave_days": 0,
             "leave_days": 0,
             "pending_leave_days": 0,
             "rejected_leave_days": 0,
@@ -218,6 +220,8 @@ async def reconcile_employee_period(
     leaves = leave_res.scalars().all()
 
     approved_leave_dates: Set[date] = set()
+    approved_paid_leave_dates: Set[date] = set()
+    approved_unpaid_leave_dates: Set[date] = set()
     pending_leave_dates: Set[date] = set()
     rejected_leave_dates: Set[date] = set()
 
@@ -228,6 +232,10 @@ async def reconcile_employee_period(
             if not is_non_working_date(d_cur, holiday_dates):
                 if lv.approval_status == LeaveStatus.APPROVED:
                     approved_leave_dates.add(d_cur)
+                    if lv.leave_type == LeaveType.UNPAID:
+                        approved_unpaid_leave_dates.add(d_cur)
+                    else:
+                        approved_paid_leave_dates.add(d_cur)
                 elif lv.approval_status == LeaveStatus.PENDING:
                     pending_leave_dates.add(d_cur)
                 elif lv.approval_status == LeaveStatus.REJECTED:
@@ -247,6 +255,8 @@ async def reconcile_employee_period(
     half_day_days = 0
     absent_days = 0.0
     approved_leave_days = 0
+    approved_paid_leave_days = 0
+    approved_unpaid_leave_days = 0
 
     standard_records: List[Attendance] = []
     sunday_records: List[Attendance] = []
@@ -308,6 +318,10 @@ async def reconcile_employee_period(
             elif cur in approved_leave_dates:
                 applicable_working_days += 1
                 approved_leave_days += 1
+                if cur in approved_paid_leave_dates:
+                    approved_paid_leave_days += 1
+                else:
+                    approved_unpaid_leave_days += 1
             cur += timedelta(days=1)
             continue
 
@@ -332,6 +346,10 @@ async def reconcile_employee_period(
                     on_time_days += 1
         elif cur in approved_leave_dates or (att is not None and att.status == AttendanceStatus.LEAVE and cur in approved_leave_dates):
             approved_leave_days += 1
+            if cur in approved_paid_leave_dates:
+                approved_paid_leave_days += 1
+            else:
+                approved_unpaid_leave_days += 1
         else:
             absent_days += 1.0
 
@@ -355,6 +373,8 @@ async def reconcile_employee_period(
         "half_day_days": half_day_days,
         "absent_days": round(absent_days, 2),
         "approved_leave_days": approved_leave_days,
+        "approved_paid_leave_days": approved_paid_leave_days,
+        "approved_unpaid_leave_days": approved_unpaid_leave_days,
         "leave_days": approved_leave_days,
         "pending_leave_days": len(effective_pending),
         "rejected_leave_days": len(effective_rejected),
