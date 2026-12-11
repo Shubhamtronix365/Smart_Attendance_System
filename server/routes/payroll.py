@@ -244,7 +244,10 @@ async def download_payslip(
 
     pdf_bytes = generate_payslip_pdf(payroll, employee)
 
-    filename = f"Payslip_{employee.name.replace(' ', '_')}_{payroll.year}_{payroll.month}.pdf"
+    import calendar as _cal
+    emp_code = employee.employee_code or f"EMP{employee.employee_id:03d}"
+    month_name = _cal.month_name[payroll.month]
+    filename = f"Payslip_{emp_code}_{month_name}_{payroll.year}.pdf"
 
     return Response(
         content=pdf_bytes,

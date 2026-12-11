@@ -3,7 +3,7 @@ import calendar
 from io import BytesIO
 from datetime import datetime, date, time
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import letter, landscape
+from reportlab.lib.pagesizes import letter, landscape, A4
 from reportlab.platypus import (
     SimpleDocTemplate,
     Paragraph,
@@ -11,6 +11,7 @@ from reportlab.platypus import (
     Table,
     TableStyle,
     HRFlowable,
+    KeepTogether,
 )
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from server.models import Payroll, Employee
@@ -324,238 +325,596 @@ def _build_monthly_kpi_bar(total_staff: int, total_pres: float, total_abs: float
     ]))
     return t_kpi
 
-# ─── 1. Payslip PDF Generator ─────────────────────────────────────────────────
+# ─── 1. Payslip PDF Generator (Corporate A4 Redesign) ─────────────────────────
+def _number_to_words_inr(amount: float) -> str:
+    """Converts a non-negative INR amount to Indian English words."""
+    ones = [
+        "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+        "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+        "Seventeen", "Eighteen", "Nineteen",
+    ]
+    tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"]
+
+    def _two_digits(n: int) -> str:
+        if n < 20:
+            return ones[n]
+        return f"{tens[n // 10]} {ones[n % 10]}".strip()
+
+    def _three_digits(n: int) -> str:
+        if n == 0:
+            return ""
+        if n < 100:
+            return _two_digits(n)
+        rem = n % 100
+        return f"{ones[n // 100]} Hundred" + (f" {_two_digits(rem)}" if rem else "")
+
+    val = max(0.0, round(float(amount or 0.0), 2))
+    rupees = int(val)
+    paise = int(round((val - rupees) * 100))
+
+    if rupees == 0:
+        words = "Zero"
+    else:
+        parts = []
+        crore = rupees // 10000000
+        rupees %= 10000000
+        lakh = rupees // 100000
+        rupees %= 100000
+        thousand = rupees // 1000
+        rest = rupees % 1000
+        if crore:
+            parts.append(f"{_three_digits(crore)} Crore")
+        if lakh:
+            parts.append(f"{_two_digits(lakh)} Lakh")
+        if thousand:
+            parts.append(f"{_two_digits(thousand)} Thousand")
+        if rest:
+            parts.append(_three_digits(rest))
+        words = " ".join(parts).strip()
+
+    if paise > 0:
+        return f"INR {words} and {_two_digits(paise)} Paise Only"
+    return f"INR {words} Only"
+
+
 def generate_payslip_pdf(payroll: Payroll, employee: Employee) -> bytes:
-    """Generates an executive-grade PDF payslip for an employee."""
+    """Generates a corporate-grade A4 portrait PDF salary slip using finalized payroll data."""
+    from server.config import settings
+
     buffer = BytesIO()
     doc = SimpleDocTemplate(
         buffer,
-        pagesize=letter,
-        rightMargin=36,
-        leftMargin=36,
-        topMargin=36,
-        bottomMargin=36
+        pagesize=A4,
+        rightMargin=34,
+        leftMargin=34,
+        topMargin=32,
+        bottomMargin=36,
     )
 
     story = []
-    styles = getSampleStyleSheet()
 
-    title_style = ParagraphStyle(
-        name="PSTitle",
+    # Styles
+    company_style = ParagraphStyle(
+        name="PSCompany",
         fontName="Helvetica-Bold",
-        fontSize=18,
-        leading=22,
+        fontSize=13,
+        leading=16,
         textColor=COLOR_PRIMARY_NAVY,
-        alignment=1,
     )
-    sub_style = ParagraphStyle(
-        name="PSSub",
-        fontName="Helvetica-Bold",
-        fontSize=10,
-        leading=14,
-        textColor=COLOR_ACCENT_BLUE,
-        alignment=1,
-    )
-    body_style = ParagraphStyle(
-        name="PSBody",
+    company_meta_style = ParagraphStyle(
+        name="PSCompanyMeta",
         fontName="Helvetica",
+        fontSize=8,
+        leading=11,
+        textColor=colors.HexColor("#475569"),
+    )
+    slip_title_style = ParagraphStyle(
+        name="PSSlipTitle",
+        fontName="Helvetica-Bold",
+        fontSize=14,
+        leading=17,
+        textColor=COLOR_PRIMARY_NAVY,
+        alignment=2,
+    )
+    slip_meta_style = ParagraphStyle(
+        name="PSSlipMeta",
+        fontName="Helvetica",
+        fontSize=8,
+        leading=11,
+        textColor=colors.HexColor("#475569"),
+        alignment=2,
+    )
+    section_head_style = ParagraphStyle(
+        name="PSSecHead",
+        fontName="Helvetica-Bold",
         fontSize=9,
-        leading=13,
+        leading=12,
+        textColor=COLOR_PRIMARY_NAVY,
+    )
+    label_style = ParagraphStyle(
+        name="PSLabel",
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=11,
+        textColor=colors.HexColor("#475569"),
+    )
+    value_style = ParagraphStyle(
+        name="PSValue",
+        fontName="Helvetica",
+        fontSize=8.5,
+        leading=11.5,
+        textColor=COLOR_PRIMARY_NAVY,
+    )
+    value_bold = ParagraphStyle(
+        name="PSValueBold",
+        parent=value_style,
+        fontName="Helvetica-Bold",
+    )
+    th_style = ParagraphStyle(
+        name="PSTh",
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=10.5,
+        textColor=COLOR_WHITE,
+    )
+    th_right = ParagraphStyle(name="PSThR", parent=th_style, alignment=2)
+    td_style = ParagraphStyle(
+        name="PSTd",
+        fontName="Helvetica",
+        fontSize=8.5,
+        leading=11.5,
         textColor=COLOR_SECONDARY,
     )
-    bold_body = ParagraphStyle(
-        name="PSBold",
-        parent=body_style,
-        fontName="Helvetica-Bold",
-    )
-    right_body = ParagraphStyle(
-        name="PSRight",
-        parent=body_style,
-        alignment=2,
-    )
-    right_bold = ParagraphStyle(
-        name="PSRightBold",
-        parent=bold_body,
-        alignment=2,
-    )
+    td_bold = ParagraphStyle(name="PSTdB", parent=td_style, fontName="Helvetica-Bold")
+    td_right = ParagraphStyle(name="PSTdR", parent=td_style, alignment=2)
+    td_right_bold = ParagraphStyle(name="PSTdRB", parent=td_bold, alignment=2)
 
-    story.append(Paragraph("SMART ATTENDANCE &amp; PAYROLL MANAGEMENT SYSTEM", title_style))
+    # Parse calculation snapshot safely if available
+    snapshot = {}
+    if getattr(payroll, "calculation_snapshot", None):
+        try:
+            snapshot = json.loads(payroll.calculation_snapshot)
+            if not isinstance(snapshot, dict):
+                snapshot = {}
+        except Exception:
+            snapshot = {}
+
     month_name = calendar.month_name[payroll.month]
-    story.append(Paragraph(f"OFFICIAL SALARY PAYSLIP — {month_name.upper()} {payroll.year}", sub_style))
-    story.append(HRFlowable(width="100%", thickness=1.5, color=COLOR_ACCENT_BLUE, spaceBefore=8, spaceAfter=14))
+    _, last_day = calendar.monthrange(payroll.year, payroll.month)
+    period_start = date(payroll.year, payroll.month, 1).strftime("%d %b %Y")
+    period_end = date(payroll.year, payroll.month, last_day).strftime("%d %b %Y")
+    gen_dt = getattr(payroll, "generated_at", None) or datetime.utcnow()
+    gen_str = gen_dt.strftime("%d %b %Y")
+    ref_no = f"PAY-{payroll.year}-{payroll.month:02d}-{int(payroll.payroll_id or 0):04d}"
 
-    emp_code = employee.employee_code or f"EMP{employee.employee_id:03d}"
-    emp_details = [
-        [
-            Paragraph("<b>Employee Name:</b>", body_style),
-            Paragraph(employee.name, bold_body),
-            Paragraph("<b>Employee ID:</b>", body_style),
-            Paragraph(f'<font color="#0284c7"><b>{emp_code}</b></font>', bold_body),
-        ],
-        [
-            Paragraph("<b>Department:</b>", body_style),
-            Paragraph(employee.department or "N/A", body_style),
-            Paragraph("<b>Designation:</b>", body_style),
-            Paragraph(employee.designation or "Staff", body_style),
-        ],
-        [
-            Paragraph("<b>Email:</b>", body_style),
-            Paragraph(employee.email, body_style),
-            Paragraph("<b>Working Days:</b>", body_style),
-            Paragraph(f"{payroll.working_days} Days", body_style),
-        ],
-        [
-            Paragraph("<b>Present Days:</b>", body_style),
-            Paragraph(f"{float(payroll.present_days or 0):.1f} Days", body_style),
-            Paragraph("<b>Absent Days:</b>", body_style),
-            Paragraph(f"{float(payroll.absent_days or 0):.1f} Days", body_style),
-        ],
-        [
-            Paragraph("<b>Approved Leaves:</b>", body_style),
-            Paragraph(f"{payroll.leave_days} Days", body_style),
-            Paragraph("<b>Overtime Hours:</b>", body_style),
-            Paragraph(f'<font color="#7c3aed"><b>{float(payroll.overtime_hours or 0):.2f} hrs</b></font>', bold_body),
-        ],
+    # ── 1. Company & Payslip Header ──
+    company_name = getattr(settings, "COMPANY_NAME", None) or "Smart Attendance & Payroll System"
+    company_lines = [f"<b>{company_name}</b>"]
+    for attr, prefix in [
+        ("COMPANY_ADDRESS", ""),
+        ("COMPANY_PHONE", "Tel: "),
+        ("COMPANY_EMAIL", "Email: "),
+        ("COMPANY_WEBSITE", "Web: "),
+    ]:
+        val = getattr(settings, attr, None)
+        if val:
+            company_lines.append(f"{prefix}{val}")
+
+    left_header = [Paragraph(company_lines[0], company_style)]
+    if len(company_lines) > 1:
+        left_header.append(Paragraph("<br/>".join(company_lines[1:]), company_meta_style))
+    else:
+        left_header.append(Paragraph("Human Resources &amp; Payroll Department", company_meta_style))
+
+    right_header = [
+        Paragraph("SALARY SLIP / PAYSLIP", slip_title_style),
+        Paragraph(
+            f"<b>Pay Period:</b> {month_name} {payroll.year} ({period_start} – {period_end})<br/>"
+            f"<b>Payslip Ref:</b> {ref_no} &nbsp;|&nbsp; <b>Generated:</b> {gen_str}",
+            slip_meta_style,
+        ),
     ]
 
-    t_emp = Table(emp_details, colWidths=[110, 160, 110, 160])
+    t_header = Table([[left_header, right_header]], colWidths=[265, 262])
+    t_header.setStyle(TableStyle([
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+        ('TOPPADDING', (0, 0), (-1, -1), 0),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+    ]))
+    story.append(t_header)
+    story.append(HRFlowable(width="100%", thickness=1.5, color=COLOR_PRIMARY_NAVY, spaceBefore=2, spaceAfter=10))
+
+    # ── 2. Employee Information ──
+    emp_code = employee.employee_code or f"EMP{employee.employee_id:03d}"
+    joining_str = employee.joining_date.strftime("%d %b %Y") if getattr(employee, "joining_date", None) else "—"
+    emp_type = "Billable" if getattr(employee, "is_billable", True) else "Standard"
+
+    story.append(Paragraph("EMPLOYEE INFORMATION", section_head_style))
+    story.append(Spacer(1, 4))
+
+    emp_rows = [
+        [
+            Paragraph("Employee Name", label_style),
+            Paragraph(employee.name or "—", value_bold),
+            Paragraph("Employee ID", label_style),
+            Paragraph(emp_code, value_bold),
+        ],
+        [
+            Paragraph("Designation", label_style),
+            Paragraph(employee.designation or "—", value_style),
+            Paragraph("Department", label_style),
+            Paragraph(employee.department or "—", value_style),
+        ],
+        [
+            Paragraph("Date of Joining", label_style),
+            Paragraph(joining_str, value_style),
+            Paragraph("Employment Type", label_style),
+            Paragraph(emp_type, value_style),
+        ],
+        [
+            Paragraph("Official Email", label_style),
+            Paragraph(employee.email or "—", value_style),
+            Paragraph("Contact Number", label_style),
+            Paragraph(employee.phone or "—", value_style),
+        ],
+    ]
+    t_emp = Table(emp_rows, colWidths=[95, 168, 95, 169])
     t_emp.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,-1), COLOR_ZEBRA_LIGHT),
-        ('BOX', (0,0), (-1,-1), 1, COLOR_BORDER),
-        ('INNERGRID', (0,0), (-1,-1), 0.5, COLOR_BORDER),
-        ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-        ('TOPPADDING', (0,0), (-1,-1), 5),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 5),
+        ('BACKGROUND', (0, 0), (-1, -1), COLOR_ZEBRA_LIGHT),
+        ('BOX', (0, 0), (-1, -1), 0.75, COLOR_BORDER),
+        ('INNERGRID', (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 7),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 7),
     ]))
     story.append(t_emp)
-    story.append(Spacer(1, 14))
+    story.append(Spacer(1, 10))
 
-    # Earnings & Deductions Breakdown
-    h_style = ParagraphStyle("PSHead", fontName="Helvetica-Bold", fontSize=9, textColor=COLOR_WHITE)
-    
-    # Calculate itemized amounts
+    # ── 3. Attendance & Leave Summary (Strictly Separated) ──
+    sched_days = int(snapshot.get("expected_working_days") or payroll.working_days or 0)
+    pres_days = float(snapshot.get("present_days") if snapshot.get("present_days") is not None else (payroll.present_days or 0))
+    uncov_absent = float(
+        snapshot.get("uncovered_absent_days")
+        if snapshot.get("uncovered_absent_days") is not None
+        else (snapshot.get("absent_days") if snapshot.get("absent_days") is not None else (payroll.absent_days or 0))
+    )
+    unpaid_lv_days = float(
+        snapshot.get("approved_unpaid_leave_days")
+        if snapshot.get("approved_unpaid_leave_days") is not None
+        else (snapshot.get("unpaid_leave_days") or 0)
+    )
+    paid_lv_days = float(snapshot.get("approved_paid_leave_days") or 0)
+    total_on_leave = float(
+        snapshot.get("approved_leave_days")
+        if snapshot.get("approved_leave_days") is not None
+        else (payroll.leave_days if payroll.leave_days is not None else (paid_lv_days + unpaid_lv_days))
+    )
+    payable_days = float(
+        snapshot.get("actual_working_days")
+        if snapshot.get("actual_working_days") is not None
+        else max(0.0, sched_days - uncov_absent - unpaid_lv_days)
+    )
+
+    story.append(Paragraph("ATTENDANCE &amp; LEAVE SUMMARY", section_head_style))
+    story.append(Spacer(1, 4))
+
+    att_center_lbl = ParagraphStyle("PSAttL", parent=label_style, alignment=1, fontSize=7.5)
+    att_center_val = ParagraphStyle("PSAttV", parent=value_bold, alignment=1, fontSize=10)
+    leave_note = f"{total_on_leave:g} d"
+    if unpaid_lv_days > 0 or paid_lv_days > 0:
+        leave_note = f"{total_on_leave:g} d<br/><font size='6.5' color='#64748b'>(Unpaid: {unpaid_lv_days:g}, Paid: {paid_lv_days:g})</font>"
+
+    att_table = Table(
+        [
+            [
+                Paragraph("Total Working Days", att_center_lbl),
+                Paragraph("Present Days", att_center_lbl),
+                Paragraph("On Leave Days", att_center_lbl),
+                Paragraph("Absent Days", att_center_lbl),
+                Paragraph("Payable Days", att_center_lbl),
+            ],
+            [
+                Paragraph(f"{sched_days} d", att_center_val),
+                Paragraph(f'<font color="#047857">{pres_days:g} d</font>', att_center_val),
+                Paragraph(f'<font color="#6d28d9">{leave_note}</font>', att_center_val),
+                Paragraph(f'<font color="#b91c1c">{uncov_absent:g} d</font>', att_center_val),
+                Paragraph(f'<font color="#0284c7">{payable_days:g} d</font>', att_center_val),
+            ],
+        ],
+        colWidths=[105, 105, 106, 105, 106],
+    )
+    att_table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
+        ('BACKGROUND', (0, 1), (-1, 1), COLOR_WHITE),
+        ('BOX', (0, 0), (-1, -1), 0.75, COLOR_BORDER),
+        ('INNERGRID', (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+    ]))
+    story.append(att_table)
+    story.append(Spacer(1, 10))
+
+    # ── 4. Earnings Breakdown ──
     basic_val = float(payroll.basic_salary or 0)
     ot_hrs = float(getattr(payroll, "payable_ot_hours", None) or payroll.overtime_hours or 0)
     ot_rate_val = float(getattr(payroll, "ot_rate", 0) or 0)
     ot_pay_val = float(payroll.overtime_pay or 0)
     reimb_val = float(getattr(payroll, "reimbursement_amount", 0) or 0)
     bonus_val = float(getattr(payroll, "bonus", 0) or 0)
-    
-    abs_days = float(payroll.absent_days or 0)
+
+    earnings_rows = [
+        [
+            Paragraph("EARNINGS COMPONENT", th_style),
+            Paragraph("UNITS / NOTES", th_style),
+            Paragraph("AMOUNT (INR)", th_right),
+        ],
+        [
+            Paragraph("Basic Salary", td_style),
+            Paragraph("Monthly Base", td_style),
+            Paragraph(f"INR {basic_val:,.2f}", td_right),
+        ],
+    ]
+    extra_earnings_total = 0.0
+    if ot_pay_val > 0 or ot_hrs > 0:
+        rate_str = f"{ot_hrs:.1f} hrs @ INR {ot_rate_val:,.2f}/hr" if ot_rate_val > 0 else f"{ot_hrs:.1f} hrs"
+        earnings_rows.append([
+            Paragraph("Overtime Pay", td_style),
+            Paragraph(rate_str, td_style),
+            Paragraph(f"INR {ot_pay_val:,.2f}", td_right),
+        ])
+    if reimb_val > 0:
+        earnings_rows.append([
+            Paragraph("Approved Reimbursements", td_style),
+            Paragraph("Expense Claims", td_style),
+            Paragraph(f"INR {reimb_val:,.2f}", td_right),
+        ])
+    if bonus_val > 0:
+        earnings_rows.append([
+            Paragraph("Bonus / Incentives", td_style),
+            Paragraph("Discretionary", td_style),
+            Paragraph(f"INR {bonus_val:,.2f}", td_right),
+        ])
+    for comp in snapshot.get("earning_components") or []:
+        amt = float(comp.get("amount") or 0)
+        if amt != 0:
+            extra_earnings_total += amt
+            earnings_rows.append([
+                Paragraph(str(comp.get("name") or "Allowance"), td_style),
+                Paragraph(str(comp.get("notes") or "Configured"), td_style),
+                Paragraph(f"INR {amt:,.2f}", td_right),
+            ])
+
+    total_gross = basic_val + ot_pay_val + reimb_val + bonus_val + extra_earnings_total
+    earnings_rows.append([
+        Paragraph("Total Gross Earnings", td_bold),
+        Paragraph("", td_style),
+        Paragraph(f"INR {total_gross:,.2f}", td_right_bold),
+    ])
+
+    story.append(Paragraph("EARNINGS BREAKDOWN", section_head_style))
+    story.append(Spacer(1, 4))
+    t_earn = Table(earnings_rows, colWidths=[237, 155, 135], repeatRows=1)
+    t_earn.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), COLOR_PRIMARY_NAVY),
+        ('BOX', (0, 0), (-1, -1), 0.75, COLOR_BORDER),
+        ('INNERGRID', (0, 0), (-1, -2), 0.5, COLOR_BORDER),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -2), [COLOR_WHITE, COLOR_ZEBRA_LIGHT]),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#f1f5f9")),
+        ('LINEABOVE', (0, -1), (-1, -1), 1, COLOR_PRIMARY_NAVY),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 7),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 7),
+    ]))
+    story.append(t_earn)
+    story.append(Spacer(1, 10))
+
+    # ── 5. Deductions Breakdown (Separate Unpaid Leave & Absence Deductions) ──
     abs_rate_val = float(getattr(payroll, "absent_rate", 0) or 0)
-    abs_ded_val = float(getattr(payroll, "absent_deduction", 0) or (abs_days * abs_rate_val if abs_rate_val > 0 else 0))
-    
+    recorded_abs_ded = float(getattr(payroll, "absent_deduction", 0) or 0)
+
+    if snapshot.get("absence_deduction") is not None or snapshot.get("unpaid_leave_deduction") is not None:
+        absence_ded_val = float(snapshot.get("absence_deduction") or 0)
+        unpaid_leave_ded_val = float(snapshot.get("unpaid_leave_deduction") or 0)
+    elif unpaid_lv_days > 0 and abs_rate_val > 0:
+        unpaid_leave_ded_val = round(unpaid_lv_days * abs_rate_val, 2)
+        absence_ded_val = max(0.0, round(recorded_abs_ded - unpaid_leave_ded_val, 2))
+    else:
+        absence_ded_val = recorded_abs_ded if recorded_abs_ded > 0 else (round(uncov_absent * abs_rate_val, 2) if abs_rate_val > 0 else 0.0)
+        unpaid_leave_ded_val = 0.0
+
     late_entries = int(payroll.late_days or 0)
     late_rate_val = float(getattr(payroll, "late_rate", 0) or 0)
     late_ded_val = float(payroll.late_deduction or (late_entries * late_rate_val if late_rate_val > 0 else 0))
-    
     adv_rec_val = float(getattr(payroll, "advance_recovered", 0) or 0)
-    
-    total_allowances = basic_val + ot_pay_val + reimb_val + bonus_val
-    total_deductions_val = abs_ded_val + late_ded_val + adv_rec_val
-    # If generic deductions was set and larger, include difference as other deductions
-    recorded_deductions = float(payroll.deductions or 0)
-    other_ded_val = max(0.0, recorded_deductions - total_deductions_val)
-    if other_ded_val > 0:
-        total_deductions_val += other_ded_val
 
-    salary_data = [
+    deduction_rows = [
         [
-            Paragraph("<b>SALARY COMPONENT &amp; DESCRIPTION</b>", h_style),
-            Paragraph("<b>ALLOWANCES (Rs.)</b>", ParagraphStyle("H1", parent=h_style, alignment=2)),
-            Paragraph("<b>DEDUCTIONS (Rs.)</b>", ParagraphStyle("H2", parent=h_style, alignment=2)),
-        ],
-        [
-            Paragraph("Basic Monthly Salary", body_style),
-            Paragraph(f"Rs. {basic_val:,.2f}", right_body),
-            Paragraph("—", right_body),
+            Paragraph("DEDUCTION COMPONENT", th_style),
+            Paragraph("UNITS / RATE", th_style),
+            Paragraph("AMOUNT (INR)", th_right),
         ],
     ]
+    ded_items_count = 0
+    extra_ded_total = 0.0
 
-    if ot_pay_val > 0 or ot_hrs > 0:
-        rate_str = f" @ Rs. {ot_rate_val:,.2f}/hr" if ot_rate_val > 0 else ""
-        salary_data.append([
-            Paragraph(f"Payable Overtime ({ot_hrs:.1f} hrs{rate_str})", body_style),
-            Paragraph(f"Rs. {ot_pay_val:,.2f}", right_body),
-            Paragraph("—", right_body),
+    if absence_ded_val > 0 or uncov_absent > 0:
+        ded_items_count += 1
+        unit_str = f"{uncov_absent:g} day(s) @ INR {abs_rate_val:,.2f}/day" if abs_rate_val > 0 else f"{uncov_absent:g} day(s)"
+        deduction_rows.append([
+            Paragraph("Absent Days Deduction", td_style),
+            Paragraph(unit_str, td_style),
+            Paragraph(f'<font color="#b91c1c">INR {absence_ded_val:,.2f}</font>', td_right),
         ])
 
-    if reimb_val > 0:
-        salary_data.append([
-            Paragraph("Approved Employee Reimbursements", body_style),
-            Paragraph(f"Rs. {reimb_val:,.2f}", right_body),
-            Paragraph("—", right_body),
-        ])
-
-    if bonus_val > 0:
-        salary_data.append([
-            Paragraph("Incentives / Discretionary Bonus", body_style),
-            Paragraph(f"Rs. {bonus_val:,.2f}", right_body),
-            Paragraph("—", right_body),
-        ])
-
-    if abs_ded_val > 0 or abs_days > 0:
-        rate_str = f" ({int(abs_days)} days @ Rs. {abs_rate_val:,.2f}/day)" if abs_rate_val > 0 else f" ({int(abs_days)} days)"
-        salary_data.append([
-            Paragraph(f"Unpaid Absence Deduction{rate_str}", body_style),
-            Paragraph("—", right_body),
-            Paragraph(f'<font color="#dc2626">Rs. {abs_ded_val:,.2f}</font>', right_body),
+    if unpaid_leave_ded_val > 0 or unpaid_lv_days > 0:
+        ded_items_count += 1
+        unit_str = f"{unpaid_lv_days:g} day(s) @ INR {abs_rate_val:,.2f}/day" if abs_rate_val > 0 else f"{unpaid_lv_days:g} day(s)"
+        deduction_rows.append([
+            Paragraph("Unpaid Leave Deduction", td_style),
+            Paragraph(unit_str, td_style),
+            Paragraph(f'<font color="#b91c1c">INR {unpaid_leave_ded_val:,.2f}</font>', td_right),
         ])
 
     if late_ded_val > 0 or late_entries > 0:
-        rate_str = f" ({late_entries} entries @ Rs. {late_rate_val:,.2f}/entry)" if late_rate_val > 0 else f" ({late_entries} entries)"
-        salary_data.append([
-            Paragraph(f"Late Check-In Penalty{rate_str}", body_style),
-            Paragraph("—", right_body),
-            Paragraph(f'<font color="#dc2626">Rs. {late_ded_val:,.2f}</font>', right_body),
+        ded_items_count += 1
+        unit_str = f"{late_entries} entry(s) @ INR {late_rate_val:,.2f}" if late_rate_val > 0 else f"{late_entries} entry(s)"
+        deduction_rows.append([
+            Paragraph("Late Check-In Penalty", td_style),
+            Paragraph(unit_str, td_style),
+            Paragraph(f'<font color="#b91c1c">INR {late_ded_val:,.2f}</font>', td_right),
         ])
 
     if adv_rec_val > 0:
-        salary_data.append([
-            Paragraph("Salary Advance Recovery", body_style),
-            Paragraph("—", right_body),
-            Paragraph(f'<font color="#dc2626">Rs. {adv_rec_val:,.2f}</font>', right_body),
+        ded_items_count += 1
+        deduction_rows.append([
+            Paragraph("Salary Advance Recovery", td_style),
+            Paragraph("Installment / Recovery", td_style),
+            Paragraph(f'<font color="#b91c1c">INR {adv_rec_val:,.2f}</font>', td_right),
         ])
 
+    known_ded = absence_ded_val + unpaid_leave_ded_val + late_ded_val + adv_rec_val
+    recorded_deductions = float(payroll.deductions or 0)
+    other_ded_val = max(0.0, round(recorded_deductions - known_ded, 2))
     if other_ded_val > 0:
-        salary_data.append([
-            Paragraph("Other Authorized Adjustments / Deductions", body_style),
-            Paragraph("—", right_body),
-            Paragraph(f'<font color="#dc2626">Rs. {other_ded_val:,.2f}</font>', right_body),
+        ded_items_count += 1
+        deduction_rows.append([
+            Paragraph("Other Deductions", td_style),
+            Paragraph("Authorized Adjustment", td_style),
+            Paragraph(f'<font color="#b91c1c">INR {other_ded_val:,.2f}</font>', td_right),
         ])
 
-    # Totals Row
-    salary_data.append([
-        Paragraph("<b>TOTALS</b>", bold_body),
-        Paragraph(f"<b>Rs. {total_allowances:,.2f}</b>", right_bold),
-        Paragraph(f'<b><font color="#dc2626">Rs. {total_deductions_val:,.2f}</font></b>', right_bold),
+    for comp in snapshot.get("deduction_components") or []:
+        amt = float(comp.get("amount") or 0)
+        if amt != 0:
+            ded_items_count += 1
+            extra_ded_total += amt
+            deduction_rows.append([
+                Paragraph(str(comp.get("name") or "Deduction"), td_style),
+                Paragraph(str(comp.get("notes") or "Configured"), td_style),
+                Paragraph(f'<font color="#b91c1c">INR {amt:,.2f}</font>', td_right),
+            ])
+
+    if ded_items_count == 0:
+        deduction_rows.append([
+            Paragraph("No deductions for this pay period", td_style),
+            Paragraph("—", td_style),
+            Paragraph("INR 0.00", td_right),
+        ])
+
+    total_deductions_val = round(known_ded + other_ded_val + extra_ded_total, 2)
+    deduction_rows.append([
+        Paragraph("Total Deductions", td_bold),
+        Paragraph("", td_style),
+        Paragraph(f'<font color="#b91c1c"><b>INR {total_deductions_val:,.2f}</b></font>', td_right_bold),
     ])
 
-    # Net Salary Disbursed Row
-    final_net = float(payroll.final_salary or (total_allowances - total_deductions_val))
-    salary_data.append([
-        Paragraph(f"<b>NET SALARY DISBURSED</b><br/><font size='7' color='#64748b'>Payment Status: {'PAID' if payroll.is_paid else 'PENDING'}</font>", bold_body),
-        Paragraph(f'<font size="12" color="#059669"><b>Rs. {final_net:,.2f}</b></font>', ParagraphStyle("N1", parent=right_bold, fontSize=12)),
-        Paragraph("", right_body),
-    ])
-
-    t_sal = Table(salary_data, colWidths=[270, 135, 135])
-    t_sal.setStyle(TableStyle([
-        ('BACKGROUND', (0,0), (-1,0), COLOR_PRIMARY_NAVY),
-        ('TEXTCOLOR', (0,0), (-1,0), COLOR_WHITE),
-        ('BOX', (0,0), (-1,-1), 1, COLOR_BORDER),
-        ('INNERGRID', (0,0), (-1,-3), 0.5, COLOR_BORDER),
-        ('ROWBACKGROUNDS', (0, 1), (-1, -3), [COLOR_WHITE, COLOR_ZEBRA_LIGHT]),
-        ('BACKGROUND', (0,-2), (-1,-2), colors.HexColor("#f1f5f9")),
-        ('BACKGROUND', (0,-1), (-1,-1), colors.HexColor("#ecfdf5")),
-        ('LINEABOVE', (0,-2), (-1,-2), 1, COLOR_PRIMARY_NAVY),
-        ('LINEABOVE', (0,-1), (-1,-1), 1.5, colors.HexColor("#059669")),
-        ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
-        ('TOPPADDING', (0,0), (-1,-1), 6),
-        ('BOTTOMPADDING', (0,0), (-1,-1), 6),
+    story.append(Paragraph("DEDUCTIONS BREAKDOWN", section_head_style))
+    story.append(Spacer(1, 4))
+    t_ded = Table(deduction_rows, colWidths=[237, 155, 135], repeatRows=1)
+    t_ded.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#334155")),
+        ('BOX', (0, 0), (-1, -1), 0.75, COLOR_BORDER),
+        ('INNERGRID', (0, 0), (-1, -2), 0.5, COLOR_BORDER),
+        ('ROWBACKGROUNDS', (0, 1), (-1, -2), [COLOR_WHITE, COLOR_ZEBRA_LIGHT]),
+        ('BACKGROUND', (0, -1), (-1, -1), colors.HexColor("#fef2f2")),
+        ('LINEABOVE', (0, -1), (-1, -1), 1, colors.HexColor("#b91c1c")),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 7),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 7),
     ]))
-    story.append(t_sal)
-    story.append(Spacer(1, 20))
+    story.append(t_ded)
+    story.append(Spacer(1, 10))
+
+    # ── 6. Net Salary Summary ──
+    final_net = float(
+        payroll.final_salary
+        if payroll.final_salary is not None
+        else max(0.0, total_gross - total_deductions_val)
+    )
+    net_words = _number_to_words_inr(final_net)
+    net_summary = Table(
+        [
+            [
+                Paragraph(
+                    f"<b>NET SALARY PAYABLE</b><br/>"
+                    f"<font size='7.5' color='#475569'>Gross (INR {total_gross:,.2f}) − Deductions (INR {total_deductions_val:,.2f})</font><br/>"
+                    f"<font size='7.5' color='#047857'><i>In Words: {net_words}</i></font>",
+                    value_style,
+                ),
+                Paragraph(
+                    f'<font size="13" color="#047857"><b>INR {final_net:,.2f}</b></font>',
+                    ParagraphStyle("PSNetAmt", parent=td_right_bold, fontSize=13),
+                ),
+            ]
+        ],
+        colWidths=[357, 170],
+    )
+    net_summary.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor("#ecfdf5")),
+        ('BOX', (0, 0), (-1, -1), 1.25, colors.HexColor("#047857")),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 8),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 8),
+        ('LEFTPADDING', (0, 0), (-1, -1), 10),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 10),
+    ]))
+
+    # ── 7. Payment Information & Authorization Footer ──
+    pay_status = "PAID" if payroll.is_paid else "PENDING"
+    pay_date_str = (
+        payroll.approved_at.strftime("%d %b %Y")
+        if (payroll.is_paid and getattr(payroll, "approved_at", None))
+        else ("Disbursed" if payroll.is_paid else "Pending Disbursement")
+    )
+    pay_info_rows = [
+        [
+            Paragraph("Payment Status", label_style),
+            Paragraph(f'<font color="{"#047857" if payroll.is_paid else "#d97706"}"><b>{pay_status}</b></font>', value_bold),
+            Paragraph("Payment Date", label_style),
+            Paragraph(pay_date_str, value_style),
+        ],
+        [
+            Paragraph("Reference No.", label_style),
+            Paragraph(ref_no, value_style),
+            Paragraph("Remarks", label_style),
+            Paragraph(payroll.remarks or "—", value_style),
+        ],
+    ]
+    t_pay = Table(pay_info_rows, colWidths=[95, 168, 95, 169])
+    t_pay.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), COLOR_ZEBRA_LIGHT),
+        ('BOX', (0, 0), (-1, -1), 0.75, COLOR_BORDER),
+        ('INNERGRID', (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+        ('LEFTPADDING', (0, 0), (-1, -1), 7),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 7),
+    ]))
+
+    sig_table = Table(
+        [
+            [
+                Paragraph("______________________________<br/><b>Authorized Signatory</b>", ParagraphStyle("PSSigL", parent=company_meta_style, alignment=0)),
+                Paragraph("______________________________<br/><b>Employee Acknowledgment</b>", ParagraphStyle("PSSigR", parent=company_meta_style, alignment=2)),
+            ]
+        ],
+        colWidths=[263, 264],
+    )
+    sig_table.setStyle(TableStyle([
+        ('TOPPADDING', (0, 0), (-1, -1), 14),
+        ('LEFTPADDING', (0, 0), (-1, -1), 0),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+    ]))
 
     note_style = ParagraphStyle(
         name="PSNote",
@@ -565,9 +924,31 @@ def generate_payslip_pdf(payroll: Payroll, employee: Employee) -> bytes:
         textColor=colors.HexColor("#64748b"),
         alignment=1,
     )
-    story.append(Paragraph("This is a computer-generated salary slip and does not require a physical signature.", note_style))
+    disclaimer = Paragraph(
+        "This is a computer-generated salary slip and does not require a physical signature.",
+        note_style,
+    )
 
-    doc.build(story)
+    story.append(KeepTogether([
+        net_summary,
+        Spacer(1, 10),
+        Paragraph("PAYMENT INFORMATION", section_head_style),
+        Spacer(1, 4),
+        t_pay,
+        sig_table,
+        Spacer(1, 8),
+        disclaimer,
+    ]))
+
+    def _draw_footer(canvas, doc_obj):
+        canvas.saveState()
+        canvas.setFont("Helvetica", 7.5)
+        canvas.setFillColor(colors.HexColor("#64748b"))
+        canvas.drawString(34, 18, f"{company_name}  |  {ref_no}")
+        canvas.drawRightString(A4[0] - 34, 18, f"Page {doc_obj.page}")
+        canvas.restoreState()
+
+    doc.build(story, onFirstPage=_draw_footer, onLaterPages=_draw_footer)
     pdf_bytes = buffer.getvalue()
     buffer.close()
     return pdf_bytes

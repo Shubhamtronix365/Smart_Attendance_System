@@ -282,6 +282,7 @@ Smart_Attendance_System/
 - `httpx` — Asynchronous HTTP clients
 - `pytest` & `pytest-asyncio` — Automated unit and integration test framework
 - `aiosqlite` — Async SQLite driver for isolated in-memory test database execution
+- `pypdf` — PDF text and metadata verification in automated payslip tests
 
 ### Frontend (NPM)
 - `next` (v14.2.35) — React framework with App Router
