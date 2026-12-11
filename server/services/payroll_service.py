@@ -172,20 +172,16 @@ async def get_employee_monthly_metrics(
     # Salary Per Hour [(SPH) = (SPD / 8)]
     sph = round(spd / Decimal("8.0"), 2) if spd > Decimal("0.00") else Decimal("0.00")
 
-    # 3. Fetch attendance records
-    att_stmt = select(Attendance).where(
-        and_(
-            Attendance.employee_id == employee.employee_id,
-            extract("year", Attendance.date) == year,
-            extract("month", Attendance.date) == month
-        )
-    ).order_by(Attendance.date.asc())
-    att_res = await db.execute(att_stmt)
-    all_records = att_res.scalars().all()
+    # 3. Reconcile attendance & leave via centralized single-source-of-truth engine
+    from server.services.reconciliation_service import reconcile_employee_period
+    month_start = date(year, month, 1)
+    month_end = date(year, month, total_month_days)
+    rec = await reconcile_employee_period(
+        employee, month_start, month_end, db, count_future_unmarked_as_absent=True
+    )
 
-    # Separate standard workdays (Mon-Sat, not holiday) from Sundays and Holidays
-    standard_records = [r for r in all_records if r.date.weekday() != 6 and r.date not in holiday_dates]
-    sunday_records = [r for r in all_records if r.date.weekday() == 6]
+    standard_records = rec["standard_records"]
+    sunday_records = rec["sunday_records"]
 
     # 4. Fetch approved late amendments for this employee
     late_amend_stmt = select(LateAmendment.attendance_id).where(
@@ -197,16 +193,12 @@ async def get_employee_monthly_metrics(
     late_amend_res = await db.execute(late_amend_stmt)
     exempted_attendance_ids = set(r[0] for r in late_amend_res.all())
 
-    # Count Present & Leaves on standard working days
-    present_days_count = sum(1 for r in standard_records if r.status in (AttendanceStatus.PRESENT, AttendanceStatus.LATE, AttendanceStatus.WFH))
-    half_days_count = sum(1 for r in standard_records if r.status == AttendanceStatus.HALF_DAY)
-    leave_days_count = sum(1 for r in standard_records if r.status == AttendanceStatus.LEAVE)
-
-    effective_present = Decimal(str(present_days_count)) + Decimal("0.5") * Decimal(str(half_days_count))
-
-    # Absent days = working_days - effective_present - leave_days (capped at 0)
-    # Excludes Sundays and company holidays automatically
-    absent_days = max(Decimal("0.00"), Decimal(str(working_days)) - effective_present - Decimal(str(leave_days_count)))
+    # Reconciled Present, Half-Day, Approved Leave, and Absent counts (no double counting)
+    present_days_count = rec["present_days_full"]
+    half_days_count = rec["half_day_days"]
+    leave_days_count = rec["approved_leave_days"]
+    effective_present = Decimal(str(rec["present_days"]))
+    absent_days = Decimal(str(rec["absent_days"]))
 
     # Actual Working Days [(WD) = (T - WO - H - A)]
     actual_working_days = max(Decimal("0.00"), Decimal(str(expected_working_days)) - absent_days)
@@ -296,13 +288,17 @@ async def get_employee_monthly_metrics(
         "salary_per_hour": sph,
         "sph": sph,
         "daily_working_hours": 8,
-        "leaves_absent": int(absent_days),
-        "absent_days": int(absent_days),
+        "leaves_absent": int(round(absent_days)),
+        "absent_days": int(round(absent_days)) if absent_days == int(absent_days) else float(absent_days),
         "actual_working_days": float(actual_working_days),
         "present_days": float(effective_present),
         "present_days_full": present_days_count,
         "half_days_count": half_days_count,
         "leave_days": leave_days_count,
+        "approved_leave_days": leave_days_count,
+        "pending_leave_days": rec["pending_leave_days"],
+        "rejected_leave_days": rec["rejected_leave_days"],
+        "sundays_and_holidays": rec["sundays_and_holidays"],
         "extra_working_hours": total_payable_ot_hours,
         "payable_ot_hours": total_payable_ot_hours,
         "late_entry": late_entries_total,

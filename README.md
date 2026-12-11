@@ -281,6 +281,7 @@ Smart_Attendance_System/
 - `openpyxl` — Excel spreadsheet creation (reports)
 - `httpx` — Asynchronous HTTP clients
 - `pytest` & `pytest-asyncio` — Automated unit and integration test framework
+- `aiosqlite` — Async SQLite driver for isolated in-memory test database execution
 
 ### Frontend (NPM)
 - `next` (v14.2.35) — React framework with App Router

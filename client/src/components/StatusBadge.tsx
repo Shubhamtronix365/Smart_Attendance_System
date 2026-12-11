@@ -3,7 +3,7 @@
 import { motion } from "framer-motion";
 
 // ─── Status Config ─────────────────────────────────────────────────────────────
-type Status = "present" | "absent" | "late" | "halfday" | "leave" | "wfh" | "holiday" | "weekly_off" | "active" | "inactive" | "pending" | "approved" | "rejected" | "paid" | "unpaid";
+type Status = "present" | "absent" | "late" | "halfday" | "leave" | "wfh" | "holiday" | "weekly_off" | "active" | "inactive" | "pending" | "approved" | "rejected" | "cancelled" | "paid" | "unpaid";
 
 const STATUS_MAP: Record<Status, { label: string; color: string; bg: string; border: string }> = {
   present:    { label: "Present",    color: "#22c55e", bg: "rgba(34,197,94,0.1)",   border: "rgba(34,197,94,0.25)"  },
@@ -19,6 +19,7 @@ const STATUS_MAP: Record<Status, { label: string; color: string; bg: string; bor
   pending:    { label: "Pending",    color: "#f59e0b", bg: "rgba(245,158,11,0.1)",  border: "rgba(245,158,11,0.25)" },
   approved:   { label: "Approved",   color: "#22c55e", bg: "rgba(34,197,94,0.1)",   border: "rgba(34,197,94,0.25)"  },
   rejected:   { label: "Rejected",   color: "#ef4444", bg: "rgba(239,68,68,0.1)",   border: "rgba(239,68,68,0.25)"  },
+  cancelled:  { label: "Cancelled",  color: "#94a3b8", bg: "rgba(148,163,184,0.1)", border: "rgba(148,163,184,0.25)"},
   paid:       { label: "Paid",       color: "#22c55e", bg: "rgba(34,197,94,0.1)",   border: "rgba(34,197,94,0.25)"  },
   unpaid:     { label: "Unpaid",     color: "#f59e0b", bg: "rgba(245,158,11,0.1)",  border: "rgba(245,158,11,0.25)" },
 };

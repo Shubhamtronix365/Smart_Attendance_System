@@ -310,10 +310,19 @@ export default function EmployeeDashboardPage() {
             title="Absent Days"
             value={monthlyStats?.absent_days ?? 0}
             suffix=" days"
-            subtitle={`Out of ${monthlyStats?.working_days_elapsed ?? 0} elapsed working days`}
+            subtitle={`Out of ${monthlyStats?.working_days_elapsed ?? 0} elapsed working days · ${monthlyStats?.sundays_and_holidays ?? 0} Sun/Holidays`}
             icon={<AlertCircle size={18} />}
             color="#ef4444"
             index={1}
+          />
+          <EmpStatCard
+            title="Approved Leave Days"
+            value={monthlyStats?.approved_leave_days ?? monthlyStats?.leave_days ?? 0}
+            suffix=" days"
+            subtitle={`${monthlyStats?.pending_leave_days ?? 0} pending · ${monthlyStats?.rejected_leave_days ?? 0} rejected`}
+            icon={<CalendarDays size={18} />}
+            color="#a78bfa"
+            index={2}
           />
           <EmpStatCard
             title="Overtime (Over-working)"

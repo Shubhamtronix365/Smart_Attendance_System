@@ -91,7 +91,9 @@ async def get_daily_attendance_report(
     active_employees = emp_res.scalars().all()
     
     logged_ids = {r.employee_id for r in records}
-    is_sunday = (report_date.weekday() == 6)
+    from server.services.reconciliation_service import get_holiday_dates_for_range, is_non_working_date
+    holiday_dates = await get_holiday_dates_for_range(db, report_date, report_date)
+    is_off_day = is_non_working_date(report_date, holiday_dates)
     for emp in active_employees:
         if emp.employee_id not in logged_ids:
             mapped_records.append({
@@ -102,7 +104,7 @@ async def get_daily_attendance_report(
                 "check_out": None,
                 "working_hours": 0.00,
                 "overtime_hours": 0.00,
-                "status": "holiday" if is_sunday else "absent",
+                "status": "holiday" if is_off_day else "absent",
                 "source": "system"
             })
 
@@ -323,38 +325,38 @@ async def get_monthly_attendance_report(
     emp_res = await db.execute(emp_stmt)
     employees = emp_res.scalars().all()
     
-    working_days = get_working_days_in_month(year, month)
+    from server.services.reconciliation_service import reconcile_employee_period
+    _, last_day = calendar.monthrange(year, month)
+    month_start = date(year, month, 1)
+    month_end = date(year, month, last_day)
+    today = get_current_local_date()
     summaries = []
-    
+
     for emp in employees:
-        att_stmt = select(Attendance).where(
-            and_(
-                Attendance.employee_id == emp.employee_id,
-                extract("year", Attendance.date) == year,
-                extract("month", Attendance.date) == month
-            )
+        rec = await reconcile_employee_period(
+            emp,
+            month_start,
+            month_end,
+            db,
+            as_of_date=today,
+            count_future_unmarked_as_absent=False,
         )
-        att_res = await db.execute(att_stmt)
-        records = att_res.scalars().all()
-        
-        standard_records = [r for r in records if r.date.weekday() != 6]
-        present_count = sum(1 for r in standard_records if r.status in (AttendanceStatus.PRESENT, AttendanceStatus.LATE, AttendanceStatus.WFH))
-        half_days_count = sum(1 for r in standard_records if r.status == AttendanceStatus.HALF_DAY)
-        leave_days_count = sum(1 for r in standard_records if r.status == AttendanceStatus.LEAVE)
-        ot_hours = sum(r.overtime_hours or 0.00 for r in records)
-        
-        present = float(present_count) + 0.5 * float(half_days_count)
-        absent = max(float(working_days) - present - float(leave_days_count), 0.0)
-        
         summaries.append({
             "employee_id": emp.employee_id,
             "employee_name": emp.name,
             "department": emp.department or "N/A",
             "designation": emp.designation or "N/A",
-            "present_days": present,
-            "absent_days": absent,
-            "leave_days": leave_days_count,
-            "overtime_hours": ot_hours
+            "present_days": rec["present_days"],
+            "absent_days": rec["absent_days"],
+            "leave_days": rec["approved_leave_days"],
+            "approved_leave_days": rec["approved_leave_days"],
+            "pending_leave_days": rec["pending_leave_days"],
+            "rejected_leave_days": rec["rejected_leave_days"],
+            "sundays_and_holidays": rec["sundays_and_holidays"],
+            "week_offs": rec["week_offs"],
+            "holidays_count": rec["holidays_count"],
+            "working_days": rec["applicable_working_days"],
+            "overtime_hours": rec["overtime_hours"],
         })
 
     emp_obj = None

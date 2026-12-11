@@ -300,9 +300,12 @@ function MonthlyTable({ data }: { data: any[] }) {
             "Employee",
             "Department",
             "Designation",
-            "Present",
-            "Absent",
-            "Leave",
+            "Present Days",
+            "Absent Days",
+            "Approved Leave",
+            "Pending Leave",
+            "Rejected Leave",
+            "Sundays & Holidays",
             "Overtime (hrs)",
           ].map((h) => (
             <th
@@ -317,7 +320,7 @@ function MonthlyTable({ data }: { data: any[] }) {
       <tbody>
         {data.length === 0 ? (
           <tr>
-            <td colSpan={7} className="text-center py-12 text-white/40 text-sm">
+            <td colSpan={10} className="text-center py-12 text-white/40 text-sm">
               No monthly attendance summaries found for this month.
             </td>
           </tr>
@@ -349,6 +352,15 @@ function MonthlyTable({ data }: { data: any[] }) {
               </td>
               <td className="px-4 py-3.5">
                 <span className="text-violet-400 font-bold text-sm">{r.leave}</span>
+              </td>
+              <td className="px-4 py-3.5">
+                <span className="text-amber-400 font-bold text-sm">{r.pendingLeave ?? 0}</span>
+              </td>
+              <td className="px-4 py-3.5">
+                <span className="text-rose-400 font-bold text-sm">{r.rejectedLeave ?? 0}</span>
+              </td>
+              <td className="px-4 py-3.5">
+                <span className="text-sky-400 font-bold text-sm">{r.sundaysAndHolidays ?? 0}</span>
               </td>
               <td className="px-4 py-3.5">
                 <span
@@ -637,7 +649,10 @@ export default function ReportsPage() {
           designation: r.designation || "N/A",
           present: r.present_days || 0,
           absent: r.absent_days || 0,
-          leave: r.leave_days || 0,
+          leave: r.approved_leave_days ?? r.leave_days ?? 0,
+          pendingLeave: r.pending_leave_days ?? 0,
+          rejectedLeave: r.rejected_leave_days ?? 0,
+          sundaysAndHolidays: r.sundays_and_holidays ?? 0,
           otHours: r.overtime_hours || 0,
         }));
         setMonthlyData(mapped);

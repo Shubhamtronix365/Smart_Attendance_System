@@ -10,6 +10,11 @@ from server.dependencies.auth import get_current_user, require_admin
 from server.models import Leave, LeaveStatus, LeaveType, Employee, Attendance, AttendanceStatus
 from server.schemas.leave import LeaveOut, LeaveCreate, LeaveRejection, LeaveBalance
 from server.routes.websocket import ws_manager
+from server.services.reconciliation_service import (
+    calculate_leave_balance_for_employee,
+    sync_leave_attendance_records,
+    recalculate_unpaid_payroll_for_employee_months,
+)
 from server.utils.logger import log_info, log_warning
 
 router = APIRouter(prefix="/leave", tags=["Leaves"])
@@ -72,6 +77,22 @@ async def submit_leave_request(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Start date cannot be after end date"
+        )
+
+    # 0. Prevent duplicate / overlapping PENDING or APPROVED leave applications
+    overlap_stmt = select(Leave).where(
+        and_(
+            Leave.employee_id == current_user.employee_id,
+            Leave.start_date <= request_data.end_date,
+            Leave.end_date >= request_data.start_date,
+            Leave.approval_status.in_([LeaveStatus.PENDING, LeaveStatus.APPROVED]),
+        )
+    )
+    overlap_res = await db.execute(overlap_stmt)
+    if overlap_res.scalars().first():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="A pending or approved leave application already exists for overlapping dates.",
         )
 
     from server.models.holiday import Holiday
@@ -206,57 +227,13 @@ async def my_leave_balance(
 ):
     """Returns the logged-in employee's leave balance for the current calendar year."""
     current_year = date.today().year
-
-    stmt = select(Leave).where(
-        and_(
-            Leave.employee_id == current_user.employee_id,
-            Leave.approval_status == LeaveStatus.APPROVED,
-            extract("year", Leave.start_date) == current_year
-        )
-    )
-    res = await db.execute(stmt)
-    leaves = res.scalars().all()
-
-    used_casual = 0
-    used_sick = 0
-    used_paid = 0
-    used_unpaid = 0
-
-    # Fetch company holidays for current year to avoid penalizing employees on holidays
-    from server.models.holiday import Holiday
-    from datetime import timedelta
-    hol_stmt = select(Holiday.date).where(extract("year", Holiday.date) == current_year)
-    hol_res = await db.execute(hol_stmt)
-    holiday_dates = set(r[0] for r in hol_res.all())
-
-    for l in leaves:
-        duration = 0
-        curr = l.start_date
-        while curr <= l.end_date:
-            if curr.weekday() != 6 and curr not in holiday_dates:
-                duration += 1
-            curr += timedelta(days=1)
-
-        if l.leave_type == LeaveType.CASUAL:
-            used_casual += duration
-        elif l.leave_type == LeaveType.SICK:
-            used_sick += duration
-        elif l.leave_type == LeaveType.PAID:
-            used_paid += duration
-        elif l.leave_type == LeaveType.UNPAID:
-            used_unpaid += duration
-
-    balance_casual = max(CASUAL_LEAVE_QUOTA - used_casual, 0)
-    balance_sick = max(SICK_LEAVE_QUOTA - used_sick, 0)
-    balance_paid = max(PAID_LEAVE_QUOTA - used_paid, 0)
-    total_remaining = balance_casual + balance_sick + balance_paid
-
+    bal = await calculate_leave_balance_for_employee(current_user.employee_id, current_year, db)
     return {
-        "casual": balance_casual,
-        "sick": balance_sick,
-        "paid": balance_paid,
-        "unpaid": used_unpaid,
-        "total_remaining": total_remaining
+        "casual": bal["casual"],
+        "sick": bal["sick"],
+        "paid": bal["paid"],
+        "unpaid": bal["unpaid"],
+        "total_remaining": bal["total_remaining"],
     }
 
 @router.get("/{leave_id}", response_model=LeaveOut)
@@ -300,7 +277,7 @@ async def approve_leave(
     db: AsyncSession = Depends(get_db),
     admin: Employee = Depends(require_admin)
 ):
-    """Approves a pending leave request (Admin only)."""
+    """Approves a pending leave request idempotently (Admin only)."""
     stmt = select(Leave).options(joinedload(Leave.employee)).where(Leave.leave_id == leave_id)
     res = await db.execute(stmt)
     r = res.scalar_one_or_none()
@@ -308,100 +285,63 @@ async def approve_leave(
     if not r:
         raise HTTPException(status_code=404, detail="Leave request not found")
         
-    if r.approval_status != LeaveStatus.PENDING:
-        raise HTTPException(status_code=400, detail="Leave request is already processed")
-        
-    r.approval_status = LeaveStatus.APPROVED
-    r.approved_by = admin.employee_id
-    
-    # Wait, if approved, we should automatically update/create attendance records for the dates of leave!
-    # Let's create 'leave' status attendance records for the leave date range so payroll service picks them up.
-    # Exclude Sundays and Company Holidays: they are already non-working off-days and must not become LEAVE records.
-    from datetime import timedelta
-    from server.models.holiday import Holiday
+    if r.approval_status in (LeaveStatus.REJECTED, LeaveStatus.CANCELLED):
+        raise HTTPException(status_code=400, detail=f"Cannot approve a {r.approval_status.value} leave request")
 
-    hol_stmt = select(Holiday.date).where(
-        and_(
-            Holiday.date >= r.start_date,
-            Holiday.date <= r.end_date
-        )
+    was_already_approved = (r.approval_status == LeaveStatus.APPROVED)
+    if not was_already_approved:
+        r.approval_status = LeaveStatus.APPROVED
+        r.approved_by = admin.employee_id
+
+    # Synchronize attendance records (ABSENT / missing -> LEAVE, excluding Sundays & holidays)
+    await sync_leave_attendance_records(r, db, is_cancelled=False)
+
+    # Recalculate affected unpaid payroll periods (never modifies finalized/paid payrolls)
+    await recalculate_unpaid_payroll_for_employee_months(
+        r.employee_id, r.start_date, r.end_date, db, reason="leave_approved"
     )
-    hol_res = await db.execute(hol_stmt)
-    holiday_dates = set(res[0] for res in hol_res.all())
 
-    current_date = r.start_date
-    while current_date <= r.end_date:
-        # Skip Sundays and Company Holidays
-        if current_date.weekday() == 6 or current_date in holiday_dates:
-            current_date += timedelta(days=1)
-            continue
-
-        # Check if attendance record exists for this employee/date
-        att_stmt = select(Attendance).where(
-            and_(
-                Attendance.employee_id == r.employee_id,
-                Attendance.date == current_date
-            )
-        )
-        att_res = await db.execute(att_stmt)
-        attendance = att_res.scalar_one_or_none()
-        
-        if attendance:
-            # Override existing attendance status with LEAVE
-            attendance.status = AttendanceStatus.LEAVE
-            attendance.source = "manual"
-        else:
-            # Create new leave attendance
-            attendance = Attendance(
-                employee_id=r.employee_id,
-                date=current_date,
-                status=AttendanceStatus.LEAVE,
-                source="manual",
-                created_at=datetime.utcnow()
-            )
-            db.add(attendance)
-            
-        current_date += timedelta(days=1)
-        
     await db.commit()
     await db.refresh(r)
     
     # Fetch approver name
-    app_stmt = select(Employee.name).where(Employee.employee_id == admin.employee_id)
+    approver_id = r.approved_by or admin.employee_id
+    app_stmt = select(Employee.name).where(Employee.employee_id == approver_id)
     app_res = await db.execute(app_stmt)
     approver_name = app_res.scalar()
 
-    log_info(
-        "LEAVE",
-        "LEAVE_APPROVED",
-        f"Leave request #{r.leave_id} approved by administrator {approver_name or admin.name} for employee {r.employee.name if r.employee else r.employee_id}.\nPeriod: {r.start_date} to {r.end_date} ({r.leave_type}). Attendance records synchronized.",
-        leave_id=r.leave_id,
-        employee_id=r.employee.employee_code if (r.employee and r.employee.employee_code) else str(r.employee_id),
-        employee_name=r.employee.name if r.employee else "Unknown",
-        admin_id=admin.employee_code or str(admin.employee_id),
-        leave_type=r.leave_type,
-        start_date=str(r.start_date),
-        end_date=str(r.end_date),
-        source="WEB_ADMIN",
-        action="Approve Leave",
-        result="APPROVED"
-    )
+    if not was_already_approved:
+        log_info(
+            "LEAVE",
+            "LEAVE_APPROVED",
+            f"Leave request #{r.leave_id} approved by administrator {approver_name or admin.name} for employee {r.employee.name if r.employee else r.employee_id}.\nPeriod: {r.start_date} to {r.end_date} ({r.leave_type}). Attendance records synchronized.",
+            leave_id=r.leave_id,
+            employee_id=r.employee.employee_code if (r.employee and r.employee.employee_code) else str(r.employee_id),
+            employee_name=r.employee.name if r.employee else "Unknown",
+            admin_id=admin.employee_code or str(admin.employee_id),
+            leave_type=r.leave_type,
+            start_date=str(r.start_date),
+            end_date=str(r.end_date),
+            source="WEB_ADMIN",
+            action="Approve Leave",
+            result="APPROVED"
+        )
 
-    # Broadcast real-time websocket event for instant UI sync
-    try:
-        await ws_manager.broadcast_to_clients({
-            "event": "leave_approved",
-            "leave_id": r.leave_id,
-            "employee_id": r.employee_id,
-            "employee_name": r.employee.name if r.employee else "Unknown",
-            "approver_name": approver_name,
-            "status": "approved",
-            "leave_type": r.leave_type,
-            "start_date": str(r.start_date),
-            "end_date": str(r.end_date)
-        })
-    except Exception:
-        pass
+        # Broadcast real-time websocket event for instant UI sync
+        try:
+            await ws_manager.broadcast_to_clients({
+                "event": "leave_approved",
+                "leave_id": r.leave_id,
+                "employee_id": r.employee_id,
+                "employee_name": r.employee.name if r.employee else "Unknown",
+                "approver_name": approver_name,
+                "status": "approved",
+                "leave_type": r.leave_type,
+                "start_date": str(r.start_date),
+                "end_date": str(r.end_date)
+            })
+        except Exception:
+            pass
     
     return LeaveOut(
         leave_id=r.leave_id,
@@ -435,16 +375,16 @@ async def reject_leave(
     if not r:
         raise HTTPException(status_code=404, detail="Leave request not found")
         
-    if r.approval_status != LeaveStatus.PENDING:
-        raise HTTPException(status_code=400, detail="Leave request is already processed")
-        
-    r.approval_status = LeaveStatus.REJECTED
-    r.approved_by = admin.employee_id
-    if rejection_data and rejection_data.rejection_reason:
-        r.rejection_reason = rejection_data.rejection_reason.strip()
-    
-    await db.commit()
-    await db.refresh(r)
+    if r.approval_status in (LeaveStatus.APPROVED, LeaveStatus.CANCELLED):
+        raise HTTPException(status_code=400, detail=f"Cannot reject a {r.approval_status.value} leave request")
+
+    if r.approval_status != LeaveStatus.REJECTED:
+        r.approval_status = LeaveStatus.REJECTED
+        r.approved_by = admin.employee_id
+        if rejection_data and rejection_data.rejection_reason:
+            r.rejection_reason = rejection_data.rejection_reason.strip()
+        await db.commit()
+        await db.refresh(r)
     
     app_stmt = select(Employee.name).where(Employee.employee_id == admin.employee_id)
     app_res = await db.execute(app_stmt)
@@ -533,61 +473,16 @@ async def get_leave_balance(
         raise HTTPException(status_code=403, detail="Access denied")
         
     current_year = date.today().year
-    
-    # Query approved leaves for current year
-    stmt = select(Leave).where(
-        and_(
-            Leave.employee_id == employee_id,
-            Leave.approval_status == LeaveStatus.APPROVED,
-            extract("year", Leave.start_date) == current_year
-        )
-    )
-    res = await db.execute(stmt)
-    leaves = res.scalars().all()
-    
-    # Count days consumed by type
-    used_casual = 0
-    used_sick = 0
-    used_paid = 0
-    used_unpaid = 0
-    
-    # Fetch company holidays for current year to avoid penalizing employees on holidays
-    from server.models.holiday import Holiday
-    from datetime import timedelta
-    hol_stmt = select(Holiday.date).where(extract("year", Holiday.date) == current_year)
-    hol_res = await db.execute(hol_stmt)
-    holiday_dates = set(r[0] for r in hol_res.all())
-
-    for l in leaves:
-        duration = 0
-        curr = l.start_date
-        while curr <= l.end_date:
-            if curr.weekday() != 6 and curr not in holiday_dates:
-                duration += 1
-            curr += timedelta(days=1)
-
-        if l.leave_type == LeaveType.CASUAL:
-            used_casual += duration
-        elif l.leave_type == LeaveType.SICK:
-            used_sick += duration
-        elif l.leave_type == LeaveType.PAID:
-            used_paid += duration
-        elif l.leave_type == LeaveType.UNPAID:
-            used_unpaid += duration
-            
-    # Calculate balances (quota - used)
-    balance_casual = max(CASUAL_LEAVE_QUOTA - used_casual, 0)
-    balance_sick = max(SICK_LEAVE_QUOTA - used_sick, 0)
-    balance_paid = max(PAID_LEAVE_QUOTA - used_paid, 0)
-    
+    bal = await calculate_leave_balance_for_employee(employee_id, current_year, db)
     return {
         "employee_id": employee_id,
-        "casual": balance_casual,
-        "sick": balance_sick,
-        "paid": balance_paid,
-        "unpaid": used_unpaid  # Unpaid displays days consumed since there is no quota limit
+        "casual": bal["casual"],
+        "sick": bal["sick"],
+        "paid": bal["paid"],
+        "unpaid": bal["unpaid"],
     }
 
+@router.put("/{leave_id}/cancel")
 @router.delete("/{leave_id}")
 async def cancel_or_delete_leave(
     leave_id: int,
@@ -595,9 +490,11 @@ async def cancel_or_delete_leave(
     current_user: Employee = Depends(get_current_user)
 ):
     """
-    Cancels or deletes a leave request.
+    Cancels or revokes a leave request while preserving full leave application history.
     - Employees can withdraw their own leave request if it is still PENDING.
-    - Admins can delete any leave request; if approved, the generated attendance records are cleaned up.
+    - Admins can cancel any leave request; if approved, affected attendance dates and
+      unpaid payroll periods are recalculated atomically.
+    - Idempotent if already cancelled.
     """
     stmt = select(Leave).where(Leave.leave_id == leave_id)
     res = await db.execute(stmt)
@@ -609,26 +506,28 @@ async def cancel_or_delete_leave(
     if current_user.role != "admin":
         if leave_obj.employee_id != current_user.employee_id:
             raise HTTPException(status_code=403, detail="Access denied")
-        if leave_obj.approval_status != LeaveStatus.PENDING:
+        if leave_obj.approval_status not in (LeaveStatus.PENDING, LeaveStatus.CANCELLED):
             raise HTTPException(
                 status_code=400,
                 detail="Only pending leave requests can be withdrawn. Please contact your manager or HR to cancel an approved leave."
             )
 
-    # If it was approved and admin is deleting it, remove generated attendance records
-    if leave_obj.approval_status == LeaveStatus.APPROVED:
-        from server.models import Attendance, AttendanceStatus
-        from sqlalchemy import delete
-        await db.execute(
-            delete(Attendance).where(
-                Attendance.employee_id == leave_obj.employee_id,
-                Attendance.date >= leave_obj.start_date,
-                Attendance.date <= leave_obj.end_date,
-                Attendance.status == AttendanceStatus.LEAVE
-            )
+    if leave_obj.approval_status == LeaveStatus.CANCELLED:
+        return {"message": "Leave request already cancelled", "leave_id": leave_id}
+
+    was_approved = (leave_obj.approval_status == LeaveStatus.APPROVED)
+    leave_obj.approval_status = LeaveStatus.CANCELLED
+
+    if was_approved:
+        await sync_leave_attendance_records(leave_obj, db, is_cancelled=True)
+        await recalculate_unpaid_payroll_for_employee_months(
+            leave_obj.employee_id,
+            leave_obj.start_date,
+            leave_obj.end_date,
+            db,
+            reason="leave_cancelled",
         )
 
-    await db.delete(leave_obj)
     await db.commit()
     return {"message": "Leave request cancelled successfully", "leave_id": leave_id}
 

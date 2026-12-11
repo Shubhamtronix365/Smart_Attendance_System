@@ -192,7 +192,23 @@ export default function EmployeeAttendancePage() {
             </div>
             <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
               <p className="text-white/40 text-xs font-semibold uppercase">Total Overtime</p>
-              <p className="text-2xl font-bold text-purple-400 mt-1 font-mono">{stats.total_overtime_hours || 0}h</p>
+              <p className="text-2xl font-bold text-purple-400 mt-1 font-mono">{stats.overtime_hours ?? stats.total_overtime_hours ?? 0}h</p>
+            </div>
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
+              <p className="text-white/40 text-xs font-semibold uppercase">Approved Leave</p>
+              <p className="text-2xl font-bold text-violet-400 mt-1 font-mono">{stats.approved_leave_days ?? stats.leave_days ?? 0}</p>
+            </div>
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
+              <p className="text-white/40 text-xs font-semibold uppercase">Pending Leave</p>
+              <p className="text-2xl font-bold text-amber-300 mt-1 font-mono">{stats.pending_leave_days ?? 0}</p>
+            </div>
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
+              <p className="text-white/40 text-xs font-semibold uppercase">Rejected Leave</p>
+              <p className="text-2xl font-bold text-rose-400 mt-1 font-mono">{stats.rejected_leave_days ?? 0}</p>
+            </div>
+            <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10">
+              <p className="text-white/40 text-xs font-semibold uppercase">Sundays &amp; Holidays</p>
+              <p className="text-2xl font-bold text-sky-400 mt-1 font-mono">{stats.sundays_and_holidays ?? 0}</p>
             </div>
           </div>
         )}

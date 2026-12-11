@@ -1,6 +1,6 @@
 import enum
 from datetime import datetime
-from sqlalchemy import Column, Integer, ForeignKey, Date, DateTime, Numeric, String, Enum
+from sqlalchemy import Column, Integer, ForeignKey, Date, DateTime, Numeric, String, Enum, UniqueConstraint
 from sqlalchemy.orm import relationship
 from server.database.connection import Base
 
@@ -16,6 +16,9 @@ class AttendanceStatus(str, enum.Enum):
 
 class Attendance(Base):
     __tablename__ = "attendance"
+    __table_args__ = (
+        UniqueConstraint("employee_id", "date", name="uq_attendance_employee_date"),
+    )
 
     attendance_id = Column(Integer, primary_key=True, autoincrement=True)
     employee_id = Column(Integer, ForeignKey("employees.employee_id", ondelete="CASCADE"), nullable=False)

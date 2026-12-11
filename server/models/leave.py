@@ -14,6 +14,7 @@ class LeaveStatus(str, enum.Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    CANCELLED = "cancelled"
 
 class Leave(Base):
     __tablename__ = "leaves"

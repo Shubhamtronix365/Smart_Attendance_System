@@ -106,34 +106,30 @@ async def my_attendance_stats(
     current_user: Employee = Depends(get_current_user)
 ):
     """Returns the logged-in employee's monthly attendance statistics for the given month and year."""
-    from sqlalchemy import extract
-    from server.utils.time_utils import get_working_days_in_month, get_elapsed_working_days, get_current_local_date
+    from server.utils.time_utils import get_current_local_date
     from server.services.attendance_service import calculate_late_minutes
+    from server.services.reconciliation_service import reconcile_employee_period
 
-    stmt = (
-        select(Attendance)
-        .where(
-            and_(
-                Attendance.employee_id == current_user.employee_id,
-                extract("month", Attendance.date) == month,
-                extract("year", Attendance.date) == year
-            )
-        )
+    _, last_day = calendar.monthrange(year, month)
+    month_start = date(year, month, 1)
+    month_end = date(year, month, last_day)
+    today = get_current_local_date()
+
+    rec = await reconcile_employee_period(
+        current_user,
+        month_start,
+        month_end,
+        db,
+        as_of_date=today,
+        count_future_unmarked_as_absent=False,
     )
-    res = await db.execute(stmt)
-    records = res.unique().scalars().all()
 
-    standard_records = [r for r in records if r.date.weekday() != 6]
-    on_time_days = sum(1 for r in standard_records if r.status in (AttendanceStatus.PRESENT, AttendanceStatus.WFH))
-    late_days = sum(1 for r in standard_records if r.status == AttendanceStatus.LATE)
-    half_day_days = sum(1 for r in standard_records if r.status == AttendanceStatus.HALF_DAY)
-    leave_days = sum(1 for r in standard_records if r.status == AttendanceStatus.LEAVE)
-    
-    # Total standard working days attended at work (Sundays are overtime, not regular working days)
-    present_days = on_time_days + late_days + half_day_days
+    standard_records = rec["standard_records"]
+    sunday_records = rec["sunday_records"]
+    all_records = standard_records + sunday_records
 
-    overtime_hours = sum(float(r.overtime_hours or 0) for r in records)
-    total_working_hours = sum(float(r.working_hours or 0) for r in records)
+    overtime_hours = sum(float(r.overtime_hours or 0) for r in all_records)
+    total_working_hours = sum(float(r.working_hours or 0) for r in all_records)
 
     total_late_minutes = sum(
         (r.late_minutes if (hasattr(r, "late_minutes") and r.late_minutes and r.late_minutes > 0)
@@ -142,25 +138,23 @@ async def my_attendance_stats(
     )
     total_late_hours = round(total_late_minutes / 60.0, 2)
 
-    total_working_days = get_working_days_in_month(year, month)
-    today = get_current_local_date()
-    working_days_elapsed = get_elapsed_working_days(year, month, as_of_date=today)
-
-    absent_days = max(0, working_days_elapsed - present_days - leave_days)
-
     return {
-        "present_days": present_days,
-        "on_time_days": on_time_days,
-        "late_days": late_days,
-        "half_day_days": half_day_days,
-        "absent_days": absent_days,
-        "leave_days": leave_days,
+        "present_days": rec["present_days"],
+        "on_time_days": rec["on_time_days"],
+        "late_days": rec["late_days"],
+        "half_day_days": rec["half_day_days"],
+        "absent_days": rec["absent_days"],
+        "leave_days": rec["approved_leave_days"],
+        "approved_leave_days": rec["approved_leave_days"],
+        "pending_leave_days": rec["pending_leave_days"],
+        "rejected_leave_days": rec["rejected_leave_days"],
+        "sundays_and_holidays": rec["sundays_and_holidays"],
         "late_minutes": total_late_minutes,
         "late_hours": total_late_hours,
         "overtime_hours": round(overtime_hours, 2),
         "total_working_hours": round(total_working_hours, 2),
-        "working_days_total": total_working_days,
-        "working_days_elapsed": working_days_elapsed
+        "working_days_total": rec["scheduled_working_days"],
+        "working_days_elapsed": rec["applicable_working_days"],
     }
 
 @router.get("", response_model=List[AttendanceOut])
@@ -492,9 +486,10 @@ async def get_today_stats(
     
     present_total = present + late + wfh_or_half
     
-    # On Sunday, non-working employees are on Holiday / Weekly Off, NOT Absent
-    is_today_sunday = (today.weekday() == 6)
-    if is_today_sunday:
+    # On Sunday or Company Holiday, non-working employees are on Holiday / Weekly Off, NOT Absent
+    from server.services.reconciliation_service import get_holiday_dates_for_range, is_non_working_date
+    today_holidays = await get_holiday_dates_for_range(db, today, today)
+    if is_non_working_date(today, today_holidays):
         absent = 0
         holiday = max(total_active - present_total - leave, 0)
     else:
