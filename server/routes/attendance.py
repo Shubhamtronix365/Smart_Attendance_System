@@ -61,6 +61,7 @@ async def my_attendance(
     records = res.unique().scalars().all()
 
     from server.services.attendance_service import calculate_late_minutes
+    from server.services.reconciliation_service import resolve_effective_attendance_status
     out_items = []
     for r in records:
         is_waived = False
@@ -77,6 +78,7 @@ async def my_attendance(
                 elif "rejected" in a_stat and not dispute_stat:
                     dispute_stat = "rejected"
 
+        eff_status = resolve_effective_attendance_status(r, is_waived_late=is_waived)
         out_items.append(AttendanceOut(
             attendance_id=r.attendance_id,
             employee_id=r.employee_id,
@@ -85,8 +87,8 @@ async def my_attendance(
             check_out=r.check_out,
             working_hours=r.working_hours,
             overtime_hours=r.overtime_hours,
-            late_minutes=r.late_minutes if hasattr(r, "late_minutes") and r.late_minutes else (calculate_late_minutes(r.check_in.time(), r.date) if (r.check_in and r.status == AttendanceStatus.LATE and r.date.weekday() != 6 and not is_waived) else 0),
-            status=r.status,
+            late_minutes=0 if is_waived else (r.late_minutes if hasattr(r, "late_minutes") and r.late_minutes else (calculate_late_minutes(r.check_in.time(), r.date) if (r.check_in and eff_status == AttendanceStatus.LATE and r.date.weekday() != 6) else 0)),
+            status=eff_status,
             source=r.source,
             checkout_count=getattr(r, "checkout_count", 0) or 0,
             punches=getattr(r, "punches", "[]") or "[]",
@@ -227,6 +229,7 @@ async def list_attendance(
     records = res.unique().scalars().all()
     
     # Map to schema output (include employee name, dept, and late_minutes)
+    from server.services.reconciliation_service import resolve_effective_attendance_status
     out_records = []
     for r in records:
         is_waived = False
@@ -243,6 +246,7 @@ async def list_attendance(
                 elif "rejected" in a_stat and not dispute_stat:
                     dispute_stat = "rejected"
 
+        eff_status = resolve_effective_attendance_status(r, is_waived_late=is_waived)
         out_records.append(AttendanceOut(
             attendance_id=r.attendance_id,
             employee_id=r.employee_id,
@@ -252,7 +256,7 @@ async def list_attendance(
             working_hours=r.working_hours,
             overtime_hours=r.overtime_hours,
             late_minutes=0 if is_waived else (r.late_minutes if hasattr(r, "late_minutes") and r.late_minutes else 0),
-            status=r.status,
+            status=eff_status,
             source=r.source,
             checkout_count=getattr(r, "checkout_count", 0) or 0,
             punches=getattr(r, "punches", "[]") or "[]",

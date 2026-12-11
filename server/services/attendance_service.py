@@ -216,7 +216,7 @@ async def record_attendance_punch(
             if is_shift_sunday:
                 open_att.late_minutes = 0
                 open_att.status = AttendanceStatus.WEEKLY_OFF
-            elif open_att.status in (AttendanceStatus.ABSENT, AttendanceStatus.HOLIDAY, AttendanceStatus.WEEKLY_OFF):
+            elif open_att.status in (AttendanceStatus.ABSENT, AttendanceStatus.HOLIDAY, AttendanceStatus.WEEKLY_OFF, AttendanceStatus.LEAVE):
                 open_att.status = AttendanceStatus.PRESENT
 
             await db.commit()
@@ -399,7 +399,7 @@ async def record_attendance_punch(
             today_att.status = AttendanceStatus.WEEKLY_OFF
             today_att.late_minutes = 0
             today_att.overtime_hours = Decimal("0.00")
-        elif today_att.status in (AttendanceStatus.ABSENT, AttendanceStatus.HOLIDAY, AttendanceStatus.WEEKLY_OFF):
+        elif today_att.status in (AttendanceStatus.ABSENT, AttendanceStatus.HOLIDAY, AttendanceStatus.WEEKLY_OFF, AttendanceStatus.LEAVE):
             today_att.status = AttendanceStatus.PRESENT
 
         await db.commit()

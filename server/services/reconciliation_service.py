@@ -45,6 +45,81 @@ def is_non_working_date(d: date, holiday_dates: Set[date]) -> bool:
     return d.weekday() == 6 or d in holiday_dates
 
 
+def has_valid_attendance(att: Optional[Attendance]) -> bool:
+    """
+    Returns True if the attendance record represents actual physical/logged attendance
+    (a recorded check-in, positive working hours, or an explicit attended status such as
+    PRESENT, LATE, HALF_DAY, or WFH).
+    """
+    if att is None:
+        return False
+    if att.check_in is not None:
+        return True
+    if att.working_hours is not None and Decimal(str(att.working_hours)) > Decimal("0.00"):
+        return True
+    if att.status in (
+        AttendanceStatus.PRESENT,
+        AttendanceStatus.LATE,
+        AttendanceStatus.HALF_DAY,
+        AttendanceStatus.WFH,
+    ):
+        return True
+    return False
+
+
+def resolve_effective_attendance_status(
+    att: Optional[Attendance],
+    *,
+    is_approved_leave: bool = False,
+    is_waived_late: bool = False,
+    holiday_dates: Optional[Set[date]] = None,
+) -> AttendanceStatus:
+    """
+    Centralized authoritative classification for a single (employee, date) attendance record.
+    - Valid attendance (check_in or working_hours > 0) ALWAYS takes precedence over full-day LEAVE.
+    - HALF_DAY attendance is preserved.
+    - Approved leave applies only when there is no valid attendance.
+    """
+    if has_valid_attendance(att):
+        if att.status == AttendanceStatus.HALF_DAY:
+            return AttendanceStatus.HALF_DAY
+        if att.status in (
+            AttendanceStatus.PRESENT,
+            AttendanceStatus.LATE,
+            AttendanceStatus.WFH,
+            AttendanceStatus.WEEKLY_OFF,
+            AttendanceStatus.HOLIDAY,
+        ):
+            if att.status == AttendanceStatus.LATE and is_waived_late:
+                return AttendanceStatus.PRESENT
+            return att.status
+
+        # Misclassified LEAVE / ABSENT with actual check-in / working hours
+        if att.date.weekday() == 6:
+            return AttendanceStatus.WEEKLY_OFF
+        if holiday_dates and att.date in holiday_dates:
+            return AttendanceStatus.HOLIDAY
+
+        from server.services.attendance_service import calculate_late_minutes
+        late_mins = att.late_minutes or 0
+        if late_mins == 0 and att.check_in is not None:
+            late_mins = calculate_late_minutes(att.check_in.time(), att.date)
+        if late_mins > 0 and not is_waived_late:
+            return AttendanceStatus.LATE
+        return AttendanceStatus.PRESENT
+
+    if att is not None:
+        if att.date.weekday() == 6:
+            return AttendanceStatus.WEEKLY_OFF
+        if holiday_dates and att.date in holiday_dates:
+            return AttendanceStatus.HOLIDAY
+        if is_approved_leave:
+            return AttendanceStatus.LEAVE
+        return att.status
+
+    return AttendanceStatus.LEAVE if is_approved_leave else AttendanceStatus.ABSENT
+
+
 def _pick_authoritative_attendance(existing: Attendance, candidate: Attendance) -> Attendance:
     """
     Resolves rare duplicate attendance rows for the same (employee_id, date).
@@ -212,47 +287,50 @@ async def reconcile_employee_period(
             and not count_future_unmarked_as_absent
         )
         if is_future_unmarked:
-            # Future working day: only count if explicitly covered by approved leave or attendance
-            if cur in approved_leave_dates and (
-                att is None or att.check_in is None or att.status in (AttendanceStatus.ABSENT, AttendanceStatus.LEAVE)
-            ):
+            # Future working day: only count if explicitly covered by approved leave or valid attendance
+            if has_valid_attendance(att):
+                eff_status = resolve_effective_attendance_status(
+                    att, is_approved_leave=(cur in approved_leave_dates), holiday_dates=holiday_dates
+                )
+                if eff_status == AttendanceStatus.HALF_DAY:
+                    applicable_working_days += 1
+                    half_day_days += 1
+                    present_days += 0.5
+                    absent_days += 0.5
+                elif eff_status in (AttendanceStatus.PRESENT, AttendanceStatus.LATE, AttendanceStatus.WFH):
+                    applicable_working_days += 1
+                    present_days += 1.0
+                    present_days_full += 1
+                    if eff_status == AttendanceStatus.LATE:
+                        late_days += 1
+                    else:
+                        on_time_days += 1
+            elif cur in approved_leave_dates:
                 applicable_working_days += 1
                 approved_leave_days += 1
-            elif att is not None and att.status in (AttendanceStatus.PRESENT, AttendanceStatus.LATE, AttendanceStatus.WFH):
-                applicable_working_days += 1
-                present_days += 1.0
-                present_days_full += 1
-                if att.status == AttendanceStatus.LATE:
-                    late_days += 1
-                else:
-                    on_time_days += 1
-            elif att is not None and att.status == AttendanceStatus.HALF_DAY:
-                applicable_working_days += 1
-                half_day_days += 1
-                present_days += 0.5
-                absent_days += 0.5
             cur += timedelta(days=1)
             continue
 
         applicable_working_days += 1
 
-        # Single effective classification per working date
-        if cur in approved_leave_dates and (
-            att is None or att.check_in is None or att.status in (AttendanceStatus.ABSENT, AttendanceStatus.LEAVE)
-        ):
-            approved_leave_days += 1
-        elif att is not None and att.status in (AttendanceStatus.PRESENT, AttendanceStatus.LATE, AttendanceStatus.WFH):
-            present_days += 1.0
-            present_days_full += 1
-            if att.status == AttendanceStatus.LATE:
-                late_days += 1
+        # Single effective classification per working date:
+        # Valid attendance ALWAYS takes precedence over full-day leave.
+        if has_valid_attendance(att):
+            eff_status = resolve_effective_attendance_status(
+                att, is_approved_leave=(cur in approved_leave_dates), holiday_dates=holiday_dates
+            )
+            if eff_status == AttendanceStatus.HALF_DAY:
+                half_day_days += 1
+                present_days += 0.5
+                absent_days += 0.5
             else:
-                on_time_days += 1
-        elif att is not None and att.status == AttendanceStatus.HALF_DAY:
-            half_day_days += 1
-            present_days += 0.5
-            absent_days += 0.5
-        elif att is not None and att.status == AttendanceStatus.LEAVE and cur in approved_leave_dates:
+                present_days += 1.0
+                present_days_full += 1
+                if eff_status == AttendanceStatus.LATE:
+                    late_days += 1
+                else:
+                    on_time_days += 1
+        elif cur in approved_leave_dates or (att is not None and att.status == AttendanceStatus.LEAVE and cur in approved_leave_dates):
             approved_leave_days += 1
         else:
             absent_days += 1.0
@@ -312,6 +390,19 @@ async def calculate_leave_balance_for_employee(
 
     holiday_dates = await get_holiday_dates_for_range(db, year_start, year_end)
 
+    # Dates where employee actually attended work do not consume full-day leave balance
+    att_stmt = select(Attendance).where(
+        and_(
+            Attendance.employee_id == employee_id,
+            Attendance.date >= year_start,
+            Attendance.date <= year_end,
+        )
+    )
+    att_res = await db.execute(att_stmt)
+    attended_dates: Set[date] = {
+        a.date for a in att_res.scalars().all() if has_valid_attendance(a)
+    }
+
     used_dates_by_type: Dict[LeaveType, Set[date]] = {
         LeaveType.CASUAL: set(),
         LeaveType.SICK: set(),
@@ -323,7 +414,7 @@ async def calculate_leave_balance_for_employee(
         d_cur = max(year_start, lv.start_date)
         d_end = min(year_end, lv.end_date)
         while d_cur <= d_end:
-            if not is_non_working_date(d_cur, holiday_dates):
+            if not is_non_working_date(d_cur, holiday_dates) and d_cur not in attended_dates:
                 used_dates_by_type.setdefault(lv.leave_type, set()).add(d_cur)
             d_cur += timedelta(days=1)
 
@@ -387,7 +478,7 @@ async def sync_leave_attendance_records(
 
         if not is_cancelled:
             if attendance:
-                if attendance.check_in is None or attendance.status == AttendanceStatus.ABSENT:
+                if not has_valid_attendance(attendance):
                     attendance.status = AttendanceStatus.LEAVE
                     attendance.source = "manual"
             else:

@@ -63,8 +63,10 @@ async def get_daily_attendance_report(
     records = res.scalars().all()
     
     # Map to standardized dictionaries for excel/pdf utilities
+    from server.services.reconciliation_service import resolve_effective_attendance_status
     mapped_records = []
     for r in records:
+        eff_status = resolve_effective_attendance_status(r)
         mapped_records.append({
             "id": r.attendance_id,
             "attendance_id": r.attendance_id,
@@ -75,7 +77,7 @@ async def get_daily_attendance_report(
             "check_out": r.check_out,
             "working_hours": r.working_hours,
             "overtime_hours": r.overtime_hours,
-            "status": r.status,
+            "status": eff_status,
             "checkout_count": getattr(r, "checkout_count", 0) or 0,
             "punches": getattr(r, "punches", "[]") or "[]",
             "source": r.source
@@ -223,8 +225,10 @@ async def get_detailed_attendance_logs_report(
     res = await db.execute(stmt)
     records = res.scalars().all()
 
+    from server.services.reconciliation_service import resolve_effective_attendance_status
     mapped_records = []
     for r in records:
+        eff_status = resolve_effective_attendance_status(r)
         cin = r.check_in
         cout = r.check_out
         cin_fmt = cin.strftime("%I:%M %p") if cin else "--:--"
@@ -244,7 +248,7 @@ async def get_detailed_attendance_logs_report(
             "working_hours": float(r.working_hours or 0.0),
             "late_minutes": r.late_minutes if hasattr(r, "late_minutes") and r.late_minutes else 0,
             "overtime_hours": float(r.overtime_hours or 0.0),
-            "status": r.status.value if hasattr(r.status, "value") else str(r.status),
+            "status": eff_status.value if hasattr(eff_status, "value") else str(eff_status),
             "source": r.source,
             "checkout_count": getattr(r, "checkout_count", 0) or 0,
             "punches": getattr(r, "punches", "[]") or "[]"
